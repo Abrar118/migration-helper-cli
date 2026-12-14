@@ -489,7 +489,6 @@ function demoLedger(dir: string, composeFiles: string[], proxy: boolean, choices
     ...(picked || (proxy && choices.app_database) ? [] : [proxy
       ? { key: "routing.database", message: `${routingProblem}; set routing.database to the database name your app connects to` }
       : { key: "routing.variable", message: routingProblem }]),
-    ...(command ? [] : [{ key: "migrations.command", message: "no migration command found; set migrations.command" }]),
   ];
   const config = unresolved.length ? null : {
     database: { engine: "postgres", service, user },
@@ -510,8 +509,7 @@ ${proxy ? `database = ${JSON.stringify(activeDb)}\n` : ""}
 [migrations]
 tool = "generic"
 dirs = ${JSON.stringify(dirs)}
-command = ${JSON.stringify(command)}
-
+${command ? `command = ${JSON.stringify(command)}\n` : ""}
 [git]
 main_branch = "main"
 `;
@@ -535,7 +533,7 @@ main_branch = "main"
       notes: [
         ...(picked ? [] : ["the app's settings name several databases (ledger_dev, stats); pick the one it uses"]),
         ...(picked && choices.restart === null ? [`no Compose service reads ${picked.variable} from ${picked.file}; restart your app yourself after a switch, or set routing.restart`] : []),
-        ...(command ? [] : ["database/migrations looks like a migrations folder but the tool is unknown; set migrations.command"]),
+        ...(command ? [] : ["database/migrations looks like a migrations folder but the tool is unknown; set migrations.command to have sidetrack run them (until then it only says which are pending)"]),
       ],
       candidates: {
         db_services: [{ value: "postgres", evidence: "image pgvector/pgvector:pg16; it listens on port 5432; it has POSTGRES_* settings" }],

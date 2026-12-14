@@ -101,7 +101,38 @@ fn app_on_the_host_reads_dotenv() {
     // Nothing from the URL but the database name leaves detection.
     let json = serde_json::to_string(&d).unwrap();
     assert!(!json.contains("hunter2"), "{json}");
-    assert_eq!(keys(&d, false), ["migrations.command"]);
+    assert!(keys(&d, false).is_empty());
+}
+
+/// Compose and an env file are enough: migrations are optional.
+#[test]
+fn a_project_without_migrations_can_be_set_up() {
+    let s = Shape::new();
+    s.file(
+        ".env",
+        "DATABASE_URL=postgres://app@localhost:5432/app_dev\n",
+    );
+    let d = s.detect(&s.views(DB_ONLY, None));
+    assert!(keys(&d, false).is_empty());
+    assert!(
+        d.notes.iter().any(|n| n.contains("no migrations found")),
+        "{:?}",
+        d.notes
+    );
+    assert!(d.render(false).contains("Migrations:       none"));
+    let cfg = d.to_config(Some("main".into()), false, vec![]).unwrap();
+    assert!(cfg.migrations.dirs.is_empty());
+    assert!(cfg.migrations.command.is_empty());
+    assert_eq!(cfg.migrations.tool, "none");
+    cfg.validate().unwrap();
+    // The file it writes says nothing about what it doesn't have, and reads back the same.
+    let toml = cfg.to_toml().unwrap();
+    assert!(
+        !toml.contains("dirs") && !toml.contains("command"),
+        "{toml}"
+    );
+    let body = toml.split_once("\n\n").unwrap().1;
+    assert_eq!(toml::from_str::<Config>(body).unwrap(), cfg);
 }
 
 #[test]
@@ -451,10 +482,17 @@ fn the_user_sets_the_migrations() {
     s.file(".env", "DATABASE_URL=postgres://u@localhost/app_dev\n")
         .file("database/migrations/2024_01_01_create_users.php", "");
     let views = s.views(DB_ONLY, None);
-    // A bare folder is found, but not the tool that runs it.
+    // A bare folder is found, but not the tool that runs it: that's allowed,
+    // and sidetrack then runs nothing.
     let d = s.detect(&views);
     assert_eq!(d.migrations.dirs, ["database/migrations"]);
-    assert_eq!(keys(&d, false), ["migrations.command"]);
+    assert!(d.migrations.command.is_none());
+    assert!(keys(&d, false).is_empty());
+    assert!(
+        d.notes.iter().any(|n| n.contains("set migrations.command")),
+        "{:?}",
+        d.notes
+    );
     let d = s.detect_with(
         &views,
         &choices(&[("migrations.command", "php artisan migrate --force")]),

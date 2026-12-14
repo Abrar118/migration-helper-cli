@@ -356,7 +356,8 @@ pub fn detect_with(
         }
         None => {
             notes.push(
-                "no migrations folder found; set migrations.dirs and migrations.command by hand"
+                "no migrations found, so a switch only points the app at the branch's database; \
+                 set migrations.dirs and migrations.command to have sidetrack run them"
                     .into(),
             );
             Migrations {
@@ -1437,7 +1438,8 @@ fn locate_migrations(
 ) -> (Migrations, Option<String>) {
     if found.command.is_empty() {
         let note = format!(
-            "{} looks like a migrations folder but the tool is unknown; set migrations.command",
+            "{} looks like a migrations folder but the tool is unknown; set migrations.command \
+             to have sidetrack run them (until then it only says which are pending)",
             found.dirs[0]
         );
         return (
@@ -1575,18 +1577,7 @@ impl Detection {
                 add("routing.variable", problem);
             }
         }
-        if self.migrations.dirs.is_empty() {
-            add(
-                "migrations.dirs",
-                "no migration folder found; set migrations.dirs".into(),
-            );
-        }
-        if self.migrations.command.is_none() {
-            add(
-                "migrations.command",
-                "no migration command found; set migrations.command".into(),
-            );
-        }
+        // Migrations are optional: without them a switch only repoints the app.
         out
     }
 
@@ -1644,7 +1635,12 @@ impl Detection {
                 autostart: None,
             },
             migrations: MigrationsConfig {
-                tool: self.migrations.tool.clone(),
+                // Nothing found and nothing set: say so, rather than "generic".
+                tool: if self.migrations.dirs.is_empty() && command.is_empty() {
+                    "none".into()
+                } else {
+                    self.migrations.tool.clone()
+                },
                 dirs: self.migrations.dirs.clone(),
                 command,
                 seed: None,
@@ -1720,19 +1716,26 @@ impl Detection {
             (None, Some(p)) => s.push_str(&format!("DB name lives in: ✗ {p}\n")),
             (None, None) => {}
         }
-        s.push_str(&format!(
-            "Migrations:       {} in {}\n",
-            self.migrations.tool,
-            if self.migrations.dirs.is_empty() {
-                "?".into()
-            } else {
-                self.migrations.dirs.join(", ")
-            }
-        ));
-        s.push_str(&format!(
-            "  command:        {}\n",
-            self.migrations.command.as_deref().unwrap_or("?")
-        ));
+        if self.migrations.dirs.is_empty() && self.migrations.command.is_none() {
+            s.push_str("Migrations:       none (a switch only repoints the app)\n");
+        } else {
+            s.push_str(&format!(
+                "Migrations:       {} in {}\n",
+                self.migrations.tool,
+                if self.migrations.dirs.is_empty() {
+                    "?".into()
+                } else {
+                    self.migrations.dirs.join(", ")
+                }
+            ));
+            s.push_str(&format!(
+                "  command:        {}\n",
+                self.migrations
+                    .command
+                    .as_deref()
+                    .unwrap_or("none (sidetrack runs nothing)")
+            ));
+        }
         for n in &self.notes {
             s.push_str(&format!("  ! {n}\n"));
         }

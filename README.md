@@ -120,6 +120,8 @@ restart = ["api", "worker"]
 tool = "alembic"
 dirs = ["alembic/versions"]                      # one file/folder per migration
 command = "docker compose exec -T api alembic upgrade head"
+# Both are optional. Without `command`, sidetrack runs nothing and says which
+# migrations are pending; without `dirs`, a switch only repoints the app.
 # seed = "docker compose exec -T api python -m app.seed"   # after building from empty
 # version_table = "schema_migrations"   # where your tool records applied migrations
 # version_column = "name"               # (only needed for tools sidetrack doesn't know)
@@ -217,6 +219,7 @@ It needs the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (W
 - **Without a version table** (a tool sidetrack doesn't know, and no `version_table` set), migration state comes from file names in git and sidetrack's own records. If you run migrations yourself, those can lag behind. The only effect is that a later `switch` may run your migration command when there's nothing new to apply, which is harmless.
 - **Every DB branch is a full copy** unless you're on Postgres 18 with a copy-on-write filesystem. Use `gc` and `delete` to reclaim space.
 - **One database service per project.**
+- **Migrations sidetrack doesn't run aren't tracked.** With no `migrations.command` (your app migrates itself at startup, or you run them by hand), sidetrack can't tell when they've been applied unless the tool's version table is known.
 
 ## Development
 

@@ -254,13 +254,14 @@ export function AddProject({ dir, onPickAgain, onCancel, onDone }: {
             )}
           </Fact>
           <Fact title="Migrations" {...fact("migrations")} editor={d && <MigrationsField d={d} onApply={apply} onCancel={cancelEdit} />}>
-            <p className="fact-v">{migrationDirs.length || migrationCommand ? tool : "Not found"}</p>
-            {(migrationDirs.length > 0 || migrationCommand) && (
-              <p className="fact-sub">
-                {migrationDirs.length > 0 && <>In <Db>{migrationDirs.join(", ")}</Db></>}
-                {migrationCommand ? <>{migrationDirs.length > 0 ? ", run" : "Run"} with <Code text={`\`${migrationCommand}\``} />.</> : ", with no command yet."}
-              </p>
-            )}
+            <p className="fact-v">{migrationDirs.length || migrationCommand ? tool : "None found"}</p>
+            <p className="fact-sub">
+              {migrationDirs.length === 0 && !migrationCommand && "A switch only points the app at the branch's database. Set a folder and a command to have sidetrack run them."}
+              {migrationDirs.length > 0 && <>In <Db>{migrationDirs.join(", ")}</Db></>}
+              {migrationCommand
+                ? <>{migrationDirs.length > 0 ? ", run" : "Run"} with <Code text={`\`${migrationCommand}\``} />.</>
+                : migrationDirs.length > 0 && ". No command, so sidetrack runs nothing and says which are pending."}
+            </p>
           </Fact>
           <div>
             <h3>Checked out</h3>
