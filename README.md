@@ -41,7 +41,19 @@ sidetrack init
 
 `init` reads your compose setup and shows what it found. That's the database service and user, the env file and variable that hold the DB name, the migration tool, and the container it runs in. It then writes `sidetrack.toml` (safe to commit, no secrets), links the current branch to the current database, and offers to install the git hook.
 
-For a non-default Compose file, use `sidetrack init -f docker-compose-dev.yml` (repeat `-f` for overrides, in order). Relative CLI paths use your current directory, or the directory selected with `-C`. The selected files are saved in `[compose].files` and included in detected Compose migration commands.
+If `init` gets something wrong or can't find it, it says which setting, lists what it did find and asks. Without a terminal, set it by its `sidetrack.toml` key:
+
+```bash
+sidetrack init --set routing.file=.env.local --set routing.variable=DATABASE_URL
+```
+
+The keys are `database.service`, `database.user`, `routing.file`, `routing.variable`, `routing.restart`, `routing.database`, `migrations.dirs` and `migrations.command`; lists are comma-separated. What `init` looks at:
+
+- **The database:** a service whose image is a Postgres one (including PostGIS, Timescale, pgvector and others), whose Dockerfile builds `FROM` one, whose healthcheck runs `pg_isready`, or that listens on port 5432.
+- **The variable holding the database name:** what your app services read, followed back to its env file, and the env files themselves (`.env`, `.env.local`, `.env.development`, and every `env_file`). So an app that runs on your machine, outside Compose, works too; sidetrack then leaves restarting it to you. A file tracked by git is never chosen, since sidetrack won't rewrite it.
+- **The app's database:** `POSTGRES_DB` when something points at it; otherwise the one name the app's settings agree on.
+
+With no `compose.yaml` or `docker-compose.yml`, a single other `*compose*.yml` is used and said so; with several, `init` lists them and asks you to pick one with `-f`. For a non-default Compose file, use `sidetrack init -f docker-compose-dev.yml` (repeat `-f` for overrides, in order). Relative CLI paths use your current directory, or the directory selected with `-C`. The selected files are saved in `[compose].files` and included in detected Compose migration commands.
 
 After that, just use git. When you check out a branch, the hook shows a plan and asks before doing anything. Without a terminal (VS Code, other git GUIs) it prints a one-line hint instead of prompting:
 
@@ -177,7 +189,7 @@ Detected migration tools: Alembic, Django, Prisma, Rails, Flyway and Knex. Anyth
 - **Same plan:** before it runs, the plan is built again, and nothing runs if it no longer matches the one on screen.
 - **Destructive plans:** these need an explicit confirmation.
 
-**Add project** (in the column, or on the empty screen) adds a repository from the app: pick its folder and the app shows what `sidetrack init` would set up. That's the database, the variable it rewrites, the migration tool and the `sidetrack.toml` it writes. It can start the database if it isn't running, and can install the git hook.
+**Add project** (in the column, or on the empty screen) adds a repository from the app: pick its folder and the app shows what `sidetrack init` would set up. That's the database, the variable it rewrites, the migration tool and the `sidetrack.toml` it writes. **Change** on each of those opens a field in place, with what detection found to pick from; a setting it couldn't find is marked there and Add waits until it's filled in. It can start the database if it isn't running, and can install the git hook.
 
 Add project also offers **Choose Compose file**, **Add override file** (with merge-order controls), and **Use proxy routing**, including when the default setup can't be read. Proxy setup shows the host, port and database to configure in your app; preserve any JDBC prefix, credentials and URL options. Add the project to save its setup and start the proxy, then update the app connection and recreate its containers. The database must publish a port for the proxy, or have `routing.upstream` configured. Existing `sidetrack.toml` settings take precedence.
 

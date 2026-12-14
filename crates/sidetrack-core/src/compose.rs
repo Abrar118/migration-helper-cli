@@ -178,6 +178,13 @@ pub struct Service {
     pub volumes: Vec<Volume>,
     #[serde(default)]
     pub working_dir: Option<String>,
+    /// As compose prints them; only read through `listens_on` and `healthcheck_runs`.
+    #[serde(default)]
+    pub ports: Value,
+    #[serde(default)]
+    pub expose: Value,
+    #[serde(default)]
+    pub healthcheck: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -189,6 +196,8 @@ pub struct EnvFileRef {
 pub struct Build {
     #[serde(default)]
     pub context: Option<String>,
+    #[serde(default)]
+    pub dockerfile: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -250,6 +259,43 @@ impl Service {
             Value::Object(map) => map.keys().cloned().collect(),
             _ => vec![],
         }
+    }
+
+    /// Whether the container listens on `port` (`ports:` target or `expose:`).
+    pub fn listens_on(&self, port: u16) -> bool {
+        let is_port = |v: &Value| match v {
+            Value::Number(n) => n.as_u64() == Some(port.into()),
+            // "5432", "5432/tcp", or the short form "127.0.0.1:15432:5432".
+            Value::String(s) => {
+                let s = s.split('/').next().unwrap_or(s);
+                s.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) == Some(port)
+            }
+            _ => false,
+        };
+        let published = self
+            .ports
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| match p {
+                Value::Object(map) => map.get("target").is_some_and(is_port),
+                other => is_port(other),
+            });
+        published || self.expose.as_array().into_iter().flatten().any(is_port)
+    }
+
+    /// Whether the healthcheck's test mentions `program` (e.g. `pg_isready`).
+    pub fn healthcheck_runs(&self, program: &str) -> bool {
+        self.healthcheck
+            .get("test")
+            .is_some_and(|t| t.to_string().contains(program))
+    }
+
+    /// The Dockerfile this service is built from, when it has a `build:`.
+    pub fn dockerfile(&self) -> Option<PathBuf> {
+        let build = self.build.as_ref()?;
+        let context = PathBuf::from(build.context.as_deref()?);
+        Some(context.join(build.dockerfile.as_deref().unwrap_or("Dockerfile")))
     }
 
     /// Host directories this service can see, with their path inside the container
@@ -350,5 +396,38 @@ mod tests {
             m.services["db"].image.as_deref(),
             Some("postgres:16-alpine")
         );
+    }
+
+    #[test]
+    fn reads_ports_healthcheck_and_dockerfile() {
+        let m = ComposeModel::from_json(
+            r#"{"services":{
+            "long":{"ports":[{"mode":"ingress","target":5432,"published":"15432","protocol":"tcp"}]},
+            "short":{"ports":["127.0.0.1:15432:5432"]},
+            "exposed":{"expose":["5432"]},
+            "web":{"ports":[{"target":8000,"published":"5432"}],
+                   "healthcheck":{"test":["CMD-SHELL","pg_isready -U app"]},
+                   "build":{"context":"/repo/db","dockerfile":"pg.Dockerfile"}},
+            "plain":{"build":{"context":"/repo/api"}}}}"#,
+        )
+        .unwrap();
+        for name in ["long", "short", "exposed"] {
+            assert!(m.services[name].listens_on(5432), "{name}");
+        }
+        assert!(
+            !m.services["web"].listens_on(5432),
+            "published isn't target"
+        );
+        assert!(m.services["web"].healthcheck_runs("pg_isready"));
+        assert!(!m.services["plain"].healthcheck_runs("pg_isready"));
+        assert_eq!(
+            m.services["web"].dockerfile(),
+            Some(PathBuf::from("/repo/db/pg.Dockerfile"))
+        );
+        assert_eq!(
+            m.services["plain"].dockerfile(),
+            Some(PathBuf::from("/repo/api/Dockerfile"))
+        );
+        assert_eq!(m.services["long"].dockerfile(), None);
     }
 }

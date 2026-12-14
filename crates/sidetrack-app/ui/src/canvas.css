@@ -279,6 +279,8 @@
 [data-look="canvas"] .facts h3 { font-size: 12px; margin-bottom: 4px; }
 [data-look="canvas"] .fact-v { font-size: 15px; }
 [data-look="canvas"] .fact-sub { font-size: 12px; }
+[data-look="canvas"] .fact .text-button, [data-look="canvas"] .add-checks legend, [data-look="canvas"] .add-checks .confirm { font-size: 12px; }
+[data-look="canvas"] .fact .query { font-size: 12px; }
 [data-look="canvas"] .schema, [data-look="canvas"] .drops { font-size: 13px; font-weight: 500; }
 [data-look="canvas"] .big { font-size: 22px; font-weight: 600; letter-spacing: 0; }
 [data-look="canvas"] .big small { font-size: 13px; }

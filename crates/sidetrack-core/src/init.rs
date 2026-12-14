@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::compose::{docker_available, Compose, ConfigView};
 use crate::config::{Config, CONFIG_FILE};
-use crate::detect::{detect, ComposeViews, Detection};
+use crate::detect::{detect_with, Choices, ComposeViews, Detection, Facts, Unresolved};
 use crate::git::Git;
 use crate::registry::{NewBranch, Registry};
 use crate::workspace::{compose_for, Workspace};
@@ -43,17 +43,198 @@ fn compose_path(root: &Path, file: &str) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// What reading a repo found, complete or not. `Setup` is the complete case.
+pub struct Survey {
+    pub git: Git,
+    pub compose_project: String,
+    /// The compose files in use, relative to the repo root. Empty: compose's defaults.
+    pub compose_files: Vec<String>,
+    /// `None` when `sidetrack.toml` already exists (it's used as is).
+    pub detected: Option<Detection>,
+    /// The config, once no required setting is missing.
+    pub cfg: Option<Config>,
+    /// Required settings detection couldn't find. Empty when `cfg` is set.
+    pub unresolved: Vec<Unresolved>,
+    /// What the survey decided on the user's behalf, to tell them.
+    pub notes: Vec<String>,
+}
+
+const DEFAULT_COMPOSE_FILES: [&str; 4] = [
+    "compose.yaml",
+    "compose.yml",
+    "docker-compose.yaml",
+    "docker-compose.yml",
+];
+
+/// Compose files in the repo's top folder and the folders right under it,
+/// base files before overrides. Used when compose finds none by itself.
+pub fn compose_file_candidates(root: &Path) -> Vec<String> {
+    let is_compose = |name: &str| {
+        let n = name.to_lowercase();
+        n.contains("compose") && (n.ends_with(".yml") || n.ends_with(".yaml"))
+    };
+    let list = |dir: &Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    };
+    let mut found = vec![];
+    for path in list(root) {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if path.is_file() && is_compose(&name) {
+            found.push(name);
+        } else if path.is_dir() && !name.starts_with('.') && name != "node_modules" {
+            for inner in list(&path) {
+                let inner_name = inner
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if inner.is_file() && is_compose(&inner_name) {
+                    found.push(format!("{name}/{inner_name}"));
+                }
+            }
+        }
+    }
+    // Base files first: an override alone isn't a project.
+    found.sort_by_key(|f| {
+        (
+            f.to_lowercase().contains("override"),
+            f.matches('/').count(),
+            f.clone(),
+        )
+    });
+    found
+}
+
+impl Survey {
+    /// The compose project that runs the database (the main worktree's).
+    fn db_compose(&self) -> Compose {
+        let main = self.git.main_worktree().ok().flatten();
+        let root = main.as_deref().unwrap_or(self.git.root());
+        match &self.cfg {
+            Some(cfg) => compose_for(cfg, root),
+            None => Compose::new(
+                root,
+                self.compose_files.iter().map(|f| root.join(f)).collect(),
+            ),
+        }
+    }
+
+    /// The database service, as far as it's known.
+    pub fn db_service(&self) -> Option<&str> {
+        match (&self.cfg, &self.detected) {
+            (Some(cfg), _) => Some(cfg.database.service.as_str()),
+            (None, Some(found)) if !found.db_service.is_empty() => Some(found.db_service.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether the database service is running; `false` when it isn't known yet.
+    pub fn database_running(&self) -> Result<bool> {
+        match self.db_service() {
+            Some(service) => Ok(self
+                .db_compose()
+                .running_services()?
+                .iter()
+                .any(|s| s == service)),
+            None => Ok(false),
+        }
+    }
+
+    /// `docker compose up -d <database service>`.
+    pub fn start_database(&self) -> Result<()> {
+        let service = self
+            .db_service()
+            .context("pick the database service first")?
+            .to_string();
+        self.db_compose().up(&[service])
+    }
+
+    /// Proxy mode: where the proxy reaches the database from this machine.
+    pub fn proxy_upstream(&self) -> Result<Option<String>> {
+        let Some(service) = self.db_service() else {
+            return Ok(None);
+        };
+        let configured = self
+            .cfg
+            .as_ref()
+            .and_then(|cfg| cfg.routing.upstream.as_deref());
+        self.db_compose().proxy_upstream(service, configured)
+    }
+
+    /// The complete setup, or what's missing as an error.
+    pub fn into_setup(self) -> Result<Setup> {
+        let Some(cfg) = self.cfg else {
+            // A URL written in the compose file has its own fix (the one-line
+            // edit, or proxy mode), so that message stands alone.
+            let inline = self.detected.as_ref().is_some_and(|d| !d.inline.is_empty());
+            if let ([only], true) = (self.unresolved.as_slice(), inline) {
+                if only.key == "routing.variable" {
+                    bail!("{}", only.message);
+                }
+            }
+            let missing: Vec<String> = self
+                .unresolved
+                .iter()
+                .map(|u| format!("{}: {}", u.key, u.message))
+                .collect();
+            bail!(
+                "detection is incomplete. {}. Set what's missing with `sidetrack init --set <key>=<value>`, or write {CONFIG_FILE} by hand (see README) and run `sidetrack init` again",
+                missing.join(". ")
+            );
+        };
+        Ok(Setup {
+            git: self.git,
+            cfg,
+            compose_project: self.compose_project,
+            detected: self.detected,
+        })
+    }
+}
+
 impl Setup {
-    /// Read the repo at `dir`. Changes nothing.
+    /// Read the repo at `dir`. Changes nothing. Fails when a required setting
+    /// can't be found; `survey` reports those instead.
     pub fn read(
         dir: &Path,
         main_branch: Option<String>,
         proxy: bool,
         compose_files: Vec<String>,
     ) -> Result<Self> {
+        Self::read_with(dir, main_branch, proxy, compose_files, &Choices::default())
+    }
+
+    /// `read`, with the user's choices in place of what detection would pick.
+    pub fn read_with(
+        dir: &Path,
+        main_branch: Option<String>,
+        proxy: bool,
+        compose_files: Vec<String>,
+        choices: &Choices,
+    ) -> Result<Self> {
+        Self::survey(dir, main_branch, proxy, compose_files, choices)?.into_setup()
+    }
+
+    /// Read the repo at `dir` and report everything found, with the required
+    /// settings that are still missing. Changes nothing.
+    pub fn survey(
+        dir: &Path,
+        main_branch: Option<String>,
+        proxy: bool,
+        compose_files: Vec<String>,
+        choices: &Choices,
+    ) -> Result<Survey> {
         let git = Git::discover(dir)?;
         let root = git.root().to_path_buf();
-        let compose_files: Vec<String> = compose_files
+        let mut compose_files: Vec<String> = compose_files
             .into_iter()
             .map(|file| {
                 let path = compose_path(&root, &file)?;
@@ -78,6 +259,10 @@ impl Setup {
 
         if Config::exists(&root) {
             let cfg = Config::load(&root)?;
+            anyhow::ensure!(
+                choices.is_empty(),
+                "{CONFIG_FILE} already exists; change its settings there"
+            );
             if !compose_files.is_empty() {
                 let saved: Vec<_> = cfg
                     .compose
@@ -96,14 +281,47 @@ impl Setup {
                 bail!("{CONFIG_FILE} already exists in env mode; edit [routing] by hand (see the README's proxy section)");
             }
             let compose_project = compose_for(&cfg, &root).config(ConfigView::Resolved)?.name;
-            return Ok(Self {
+            return Ok(Survey {
                 git,
-                cfg,
                 compose_project,
+                compose_files: cfg.compose.files.clone(),
+                cfg: Some(cfg),
                 detected: None,
+                unresolved: vec![],
+                notes: vec![],
             });
         }
 
+        let mut notes = vec![];
+        // Compose's own lookup comes first: default file names, and COMPOSE_FILE
+        // from the environment or `.env`. Only when it finds nothing is a single
+        // other compose file taken as the project's; several are the user's call.
+        if compose_files.is_empty()
+            && !DEFAULT_COMPOSE_FILES.iter().any(|f| root.join(f).is_file())
+            && Compose::new(&root, vec![])
+                .config(ConfigView::Resolved)
+                .is_err()
+        {
+            let found = compose_file_candidates(&root);
+            let bases: Vec<&String> = found
+                .iter()
+                .filter(|f| !f.to_lowercase().contains("override"))
+                .collect();
+            match bases.as_slice() {
+                [] => {}
+                [one] => {
+                    notes.push(format!(
+                        "there's no compose.yaml or docker-compose.yml here, so {one} is used (choose another Compose file to change it)"
+                    ));
+                    compose_files.push((*one).clone());
+                }
+                several => bail!(
+                    "there's no compose.yaml or docker-compose.yml here, but there {}: {}. Choose the one this project runs with (`sidetrack init -f <file>`)",
+                    if several.len() == 1 { "is" } else { "are" },
+                    several.iter().map(|f| f.as_str()).collect::<Vec<_>>().join(", ")
+                ),
+            }
+        }
         let compose = Compose::new(
             &root,
             compose_files.iter().map(|file| root.join(file)).collect(),
@@ -120,26 +338,33 @@ impl Setup {
             env_files: compose.config(ConfigView::EnvFiles)?,
             raw: compose.config(ConfigView::Raw)?,
         };
-        let mut found = detect(&root, &compose_dir, &views)?;
-        if found.user.is_none() {
+        let tracked = |file: &str| git.is_tracked(file).unwrap_or(false);
+        let facts = Facts {
+            choices: choices.clone(),
+            tracked: Some(&tracked),
+        };
+        let mut found = detect_with(&root, &compose_dir, &views, &facts)?;
+        if found.user.is_none() && !found.db_service.is_empty() {
             if let Some(file) = found.user_file.clone() {
                 if let Ok(u) = compose.exec(&found.db_service, &["cat", &file]) {
                     found.user = Some(u.trim().to_string());
                 }
             }
         }
-        // A URL written in the compose file has its own fix, so skip "write it by hand".
-        if !proxy && found.routing.is_none() && !found.inline.is_empty() {
-            bail!("{}", found.routing_problem.as_deref().unwrap_or_default());
-        }
-        let cfg = found.to_config(main_branch, proxy, compose_files).context(
-            "detection is incomplete; write sidetrack.toml by hand (see README) and run `sidetrack init` again",
-        )?;
-        Ok(Self {
+        let unresolved = found.unresolved(proxy);
+        let cfg = if unresolved.is_empty() {
+            Some(found.to_config(main_branch, proxy, compose_files.clone())?)
+        } else {
+            None
+        };
+        Ok(Survey {
             git,
-            cfg,
             compose_project: views.resolved.name,
+            compose_files,
             detected: Some(found),
+            cfg,
+            unresolved,
+            notes,
         })
     }
 
@@ -281,6 +506,35 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compose_files_are_found_when_compose_has_no_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for file in [
+            "docker-compose.dev.yml",
+            "docker-compose.override.yml",
+            "deploy/compose.prod.yaml",
+            "deploy/values.yaml",
+            ".github/compose.yml",
+            "node_modules/pkg/docker-compose.yml",
+            "notes-on-compose.md",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        // Base files first, the top folder before the ones under it; hidden
+        // and dependency folders are skipped.
+        assert_eq!(
+            compose_file_candidates(root),
+            [
+                "docker-compose.dev.yml",
+                "deploy/compose.prod.yaml",
+                "docker-compose.override.yml",
+            ]
+        );
+    }
 
     #[test]
     #[cfg(unix)]

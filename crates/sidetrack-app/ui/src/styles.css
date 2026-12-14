@@ -312,6 +312,20 @@ code, .nw { white-space: nowrap; }
 .add-setup p { margin: 0; }
 .add-setup .row { display: flex; flex-wrap: wrap; gap: 12px; }
 .add-setup > button { justify-self: start; }
+/* A fact, its "Change" control, and the field that opens in place. */
+.fact { min-width: 0; }
+.fact-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.fact-tools { display: flex; gap: 16px; flex: none; }
+.fact .query { margin-top: 10px; max-width: 75ch; }
+.facts .fact-editing { grid-column: 1 / -1; }
+.add-field { margin-top: 14px; gap: 8px; }
+.add-field label:not(.confirm) { margin-top: 4px; }
+.add-field .field-row { margin-top: 8px; gap: 18px; }
+.add-checks { border: 0; padding: 0; margin: 4px 0 0; display: grid; gap: 8px; min-width: 0; }
+.add-checks legend { font-size: 15px; font-weight: 600; color: var(--soft); padding: 0; margin-bottom: 8px; }
+.add-checks .confirm { font-weight: 400; color: var(--ink); }
+.add-checks .confirm input { flex: none; width: 16px; height: 16px; padding: 0; border: 0; margin-top: 3px; }
+.signoff-why { font-weight: 600; }
 .toml { margin: 0 0 24px; font-size: 15px; }
 .toml summary { cursor: pointer; font-weight: 600; color: var(--soft); width: fit-content; }
 .toml pre { font-family: var(--mono); font-size: 14px; line-height: 1.6; margin-top: 10px; padding: 14px 18px; border-left: 2px solid var(--ink); overflow-x: auto; }

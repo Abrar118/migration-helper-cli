@@ -11,6 +11,7 @@ mod views;
 
 use anyhow::{bail, Result};
 use sidetrack_core::apply::Report;
+use sidetrack_core::detect::Choices;
 use sidetrack_core::notify;
 use sidetrack_core::plan::Plan;
 use sidetrack_core::registry::{self, Registry};
@@ -88,14 +89,15 @@ async fn preview_project(
     dir: String,
     compose_files: Vec<String>,
     proxy: bool,
+    choices: Option<Choices>,
 ) -> Result<AddPreview, String> {
-    blocking(move || add::preview(&dir, compose_files, proxy)).await
+    blocking(move || add::preview(&dir, compose_files, proxy, &choices.unwrap_or_default())).await
 }
 
 /// Start the database container of the repo at `root`.
 #[tauri::command]
-async fn start_database(root: String, shown_toml: String) -> Result<(), String> {
-    blocking(move || add::start_database(&root, &shown_toml)).await
+async fn start_database(root: String, shown: add::Shown) -> Result<(), String> {
+    blocking(move || add::start_database(&root, &shown)).await
 }
 
 /// Add the repo at `root`, if its setup still matches `shown_toml`.
@@ -104,8 +106,17 @@ async fn add_project(
     root: String,
     shown_toml: String,
     install_hook: bool,
+    choices: Option<Choices>,
 ) -> Result<Vec<String>, String> {
-    blocking(move || add::add(&root, &shown_toml, install_hook)).await
+    blocking(move || {
+        add::add(
+            &root,
+            &shown_toml,
+            install_hook,
+            &choices.unwrap_or_default(),
+        )
+    })
+    .await
 }
 
 /// Run blocking core work (git, docker, psql) off the main thread.
