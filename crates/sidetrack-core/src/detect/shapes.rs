@@ -622,3 +622,25 @@ fn a_url_at_another_host_is_listed_but_not_chosen() {
     );
     assert_eq!(routing(&s.detect(&views)), (".env", "DATABASE_URL"));
 }
+
+/// The app reaches the database by its `container_name`, which is ours, not another host.
+#[test]
+fn container_name_host_is_not_elsewhere() {
+    let s = Shape::new();
+    s.file(
+        ".env",
+        "DATABASE_URL=postgres://app:pw@shop-pg:5432/app_dev\n",
+    );
+    let resolved = r#"{"name":"shop","services":{
+        "db":{"image":"postgres:16","container_name":"shop-pg","environment":{"POSTGRES_USER":"app","POSTGRES_DB":"app_dev"}},
+        "web":{"image":"web","depends_on":{"db":{"condition":"service_started"}},
+            "env_file":[{"path":".env"}],
+            "environment":{"DATABASE_URL":"postgres://app:pw@shop-pg:5432/app_dev"}}}}"#;
+    let env_files = r#"{"name":"shop","services":{
+        "db":{"image":"postgres:16","container_name":"shop-pg","environment":{"POSTGRES_USER":"app","POSTGRES_DB":"app_dev"}},
+        "web":{"image":"web","depends_on":{"db":{"condition":"service_started"}},
+            "env_file":[{"path":".env"}]}}}"#;
+    let d = s.detect(&s.views(resolved, Some(env_files)));
+    assert_eq!(routing(&d), (".env", "DATABASE_URL"));
+    assert!(keys(&d, false).is_empty(), "{:?}", keys(&d, false));
+}

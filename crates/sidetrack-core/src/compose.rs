@@ -185,6 +185,13 @@ pub struct Service {
     pub expose: Value,
     #[serde(default)]
     pub healthcheck: Value,
+    #[serde(default)]
+    pub container_name: Option<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    /// Network name -> object (with `aliases`) or null; only read through `aliases`.
+    #[serde(default)]
+    pub networks: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -261,6 +268,23 @@ impl Service {
         }
     }
 
+    /// Other names this service answers to besides its key: `container_name`,
+    /// `hostname`, and every network alias.
+    pub fn aliases(&self) -> Vec<String> {
+        let nets = self.networks.as_object().into_iter().flatten();
+        let net_aliases = nets
+            .filter_map(|(_, n)| n.get("aliases")?.as_array())
+            .flatten()
+            .filter_map(Value::as_str);
+        self.container_name
+            .iter()
+            .chain(&self.hostname)
+            .map(String::as_str)
+            .chain(net_aliases)
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Whether the container listens on `port` (`ports:` target or `expose:`).
     pub fn listens_on(&self, port: u16) -> bool {
         let is_port = |v: &Value| match v {
@@ -329,6 +353,19 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("127.0.0.1:15432")
+        );
+    }
+
+    #[test]
+    fn aliases_cover_container_name_hostname_and_network_aliases() {
+        let m = ComposeModel::from_json(
+            r#"{"services":{"db":{"container_name":"shop-pg","hostname":"pg-host",
+            "networks":{"a":{"aliases":["pg-a","pg-b"]},"b":null}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            m.services["db"].aliases(),
+            ["shop-pg", "pg-host", "pg-a", "pg-b"]
         );
     }
 

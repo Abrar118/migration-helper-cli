@@ -283,11 +283,17 @@ pub fn detect_with(
         .unwrap_or_else(|| effective_user.clone());
 
     // ---- app services: anything that depends on or talks to the DB service
+    let db_names: Vec<String> = std::iter::once(db_service.clone())
+        .chain(db.map(Service::aliases).unwrap_or_default())
+        .collect();
     let app_services: Vec<String> = resolved
         .services
         .iter()
         .filter(|(name, _)| **name != db_service && !db_service.is_empty())
-        .filter(|(_, s)| s.depends_on().contains(&db_service) || mentions_host(s, &db_service))
+        .filter(|(_, s)| {
+            s.depends_on().contains(&db_service)
+                || db_names.iter().any(|name| mentions_host(s, name))
+        })
         .map(|(n, _)| n.clone())
         .collect();
 
@@ -644,7 +650,13 @@ fn find_holders(
     // database sidetrack branches. Any compose service may front ours (pgbouncer).
     let elsewhere = |value: &str| {
         url_host(value).is_some_and(|host| {
-            !LOCAL_HOSTS.contains(&host) && !views.resolved.services.contains_key(host)
+            !LOCAL_HOSTS.contains(&host)
+                && !views.resolved.services.contains_key(host)
+                && !views
+                    .resolved
+                    .services
+                    .values()
+                    .any(|s| s.aliases().iter().any(|a| a == host))
         })
     };
 
@@ -1542,9 +1554,6 @@ fn container_listen(linux_host: bool, has_containers: bool) -> Option<&'static s
 }
 
 impl Detection {
-    /// Turn findings into a config. `user` must be known (resolve `user_file` first).
-    /// With `proxy`, a DB name written directly in compose is fine: the app keeps
-    /// its URL and the proxy routes it.
     /// The required settings that are still missing, each with the
     /// `sidetrack.toml` key that fills it. Empty: `to_config` will succeed.
     pub fn unresolved(&self, proxy: bool) -> Vec<Unresolved> {
@@ -1581,6 +1590,9 @@ impl Detection {
         out
     }
 
+    /// Turn findings into a config. `user` must be known (resolve `user_file` first).
+    /// With `proxy`, a DB name written directly in compose is fine: the app keeps
+    /// its URL and the proxy routes it.
     pub fn to_config(
         &self,
         main_branch: Option<String>,

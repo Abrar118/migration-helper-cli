@@ -338,7 +338,8 @@ impl Setup {
             env_files: compose.config(ConfigView::EnvFiles)?,
             raw: compose.config(ConfigView::Raw)?,
         };
-        let tracked = |file: &str| git.is_tracked(file).unwrap_or(false);
+        // An unknown answer counts as tracked, so sidetrack never rewrites a file it can't vouch for.
+        let tracked = |file: &str| git.is_tracked(file).unwrap_or(true);
         let facts = Facts {
             choices: choices.clone(),
             tracked: Some(&tracked),
