@@ -2,6 +2,28 @@
 
 **Give every git branch its own local database.**
 
+## Screenshots
+
+The [desktop app](#desktop-app-preview) has two looks, picked in Settings → Look. These use its demo data; more are in [`public/`](public/README.md).
+
+**Canvas:** a sidebar of each project's sections, each drawn as a node canvas.
+
+| | |
+|---|---|
+| ![A switch plan in the Canvas look, dark](public/screenshots/canvas/dark/overview.png) | ![Git branches linked to their databases, light](public/screenshots/canvas/light/branches.png) |
+| The switch plan: what the app uses now, what it uses after, and each step. | Git branches and the databases they use; branches with no database can be dragged onto one to copy it. |
+| ![The database tree with snapshots, dark](public/screenshots/canvas/dark/databases.png) | ![Compose services and containers, light](public/screenshots/canvas/light/containers.png) |
+| The database tree: what was copied from what, snapshots, and actions on the selected one. | The Compose services, their images and volumes, and which are running. |
+
+**Press Proof:** every plan as a proof to sign off.
+
+| | |
+|---|---|
+| ![All projects with a switch plan, light](public/screenshots/press-proof/light/all-projects.png) | ![The project view, dark](public/screenshots/press-proof/dark/project.png) |
+| All projects, with the waiting plan drawn as a proof. | One project: git branches beside the database branch tree. |
+
+## Why
+
 You're on `feature/a` with 2 new migrations applied. You get pulled onto `feature/b`, which applies 4 more. Back on `feature/a`, Alembic (or Flyway, Django, Prisma, …) refuses to run: the database holds revisions this branch has never heard of. Usually the fix is checking out `feature/b` again and downgrading one migration at a time.
 
 sidetrack removes that step. Each git branch gets a real database named after it (`feature/a` → `feature_a_db`). When you switch branches, sidetrack switches which database your app uses. Nothing is undone, so it works even with tools that have no down migrations.
@@ -211,26 +233,6 @@ npm run dev            # the UI alone in a browser, with demo data
 ```
 
 It needs the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (WebKitGTK on Linux, WebView2 on Windows).
-
-### Screenshots
-
-The app has two looks, picked in Settings → Look. These use the demo data from `npm run dev`; more are in [`public/`](public/README.md).
-
-**Canvas:** a sidebar of each project's sections, each drawn as a node canvas.
-
-| | |
-|---|---|
-| ![A switch plan in the Canvas look, dark](public/screenshots/canvas/dark/overview.png) | ![Git branches linked to their databases, light](public/screenshots/canvas/light/branches.png) |
-| The switch plan: what the app uses now, what it uses after, and each step. | Git branches and the databases they use; branches with no database can be dragged onto one to copy it. |
-| ![The database tree with snapshots, dark](public/screenshots/canvas/dark/databases.png) | ![Compose services and containers, light](public/screenshots/canvas/light/containers.png) |
-| The database tree: what was copied from what, snapshots, and actions on the selected one. | The Compose services, their images and volumes, and which are running. |
-
-**Press Proof:** every plan as a proof to sign off.
-
-| | |
-|---|---|
-| ![All projects with a switch plan, light](public/screenshots/press-proof/light/all-projects.png) | ![The project view, dark](public/screenshots/press-proof/dark/project.png) |
-| All projects, with the waiting plan drawn as a proof. | One project: git branches beside the database branch tree. |
 
 ## Limitations (v1)
 
