@@ -7,7 +7,7 @@ members = ["crates/sidetrack-core", "crates/sidetrack", "crates/sidetrack-app"]
 default-members = ["crates/sidetrack-core", "crates/sidetrack"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Abrar118/migration-helper-cli"
