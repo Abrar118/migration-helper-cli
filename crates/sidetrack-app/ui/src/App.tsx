@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { AddProject } from "./AddProject";
 import { inApp, loadOverview, onCheckout, pickFolder } from "./api";
 import { gb, plural } from "./format";
@@ -10,10 +10,79 @@ import { EmptySheet, InSyncSheet, LoadErrorSheet, ProblemSheet, Sheet } from "./
 import { createsDatabase, pendingOnly, target } from "./steps";
 import { LookContext } from "./look";
 import { Units } from "./text";
-import { applyLook, applyTheme, loadCollapsed, loadLook, loadTheme, saveCollapsed, type Look, type Theme } from "./theme";
+import { applyLook, applyTheme, loadCollapsed, loadJson, loadLook, loadTheme, saveCollapsed, saveJson, type Look, type Theme } from "./theme";
+import { BranchIcon, ContainerIcon, DatabaseIcon, PlusIcon, SettingsIcon, StructureIcon } from "./icons";
 import type { Overview, Plan, ProjectView } from "./types";
 
 type View = "projects" | "settings";
+
+const SECTION_ICONS: Record<Section, () => ReactNode> = {
+  branches: BranchIcon,
+  databases: DatabaseIcon,
+  containers: ContainerIcon,
+  structure: StructureIcon,
+};
+
+/** The sidebar's width range in the Canvas look; the default sits in between. */
+const SIDE_MIN = 200;
+const SIDE_MAX = 420;
+const SIDE_DEFAULT = 240;
+const SIDE_KEY = "sidetrack.sidebar-width";
+const clampSide = (w: number) => Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, w)));
+
+/** Up to two letters for a project's tile: "shop-api" → "SA", "billing" → "BI". */
+function initials(name: string) {
+  const words = name.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
+  return letters.toUpperCase();
+}
+
+/** Drag the sidebar's edge to resize it; arrows do the same from the keyboard, Home resets. */
+function SideResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = e.currentTarget;
+    const start = e.clientX;
+    const from = width;
+    el.setPointerCapture(e.pointerId);
+    document.documentElement.dataset.resizing = "";
+    const move = (ev: PointerEvent) => onWidth(clampSide(from + ev.clientX - start));
+    const up = () => {
+      delete document.documentElement.dataset.resizing;
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 40 : 10;
+    if (e.key === "ArrowLeft") onWidth(clampSide(width - step));
+    else if (e.key === "ArrowRight") onWidth(clampSide(width + step));
+    else if (e.key === "Home") onWidth(SIDE_DEFAULT);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      className="side-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the sidebar"
+      aria-controls="column"
+      aria-valuemin={SIDE_MIN}
+      aria-valuemax={SIDE_MAX}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Drag to resize. Double-click to reset."
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => onWidth(SIDE_DEFAULT)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
 
 export function App() {
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -33,6 +102,7 @@ export function App() {
   const [adding, setAdding] = useState<string | null>(null);
   // The column folded down to a rail with only its toggle.
   const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const [sideWidth, setSideWidth] = useState(() => clampSide(loadJson(SIDE_KEY, SIDE_DEFAULT)));
   const [look, setLook] = useState<Look>(loadLook);
   // Canvas look: which part of the selected project the pane shows.
   const [section, setSection] = useState<Section | "overview">("overview");
@@ -84,6 +154,7 @@ export function App() {
   }, [theme]);
 
   useEffect(() => saveCollapsed(collapsed), [collapsed]);
+  useEffect(() => saveJson(SIDE_KEY, sideWidth), [sideWidth]);
 
   useEffect(() => applyLook(look), [look]);
 
@@ -188,7 +259,7 @@ export function App() {
     const here = (root: string) => view === "projects" && !adding && selected === root;
     return (
       <LookContext.Provider value="canvas">
-      <div className="app canvas-app" data-col={layout}>
+      <div className="app canvas-app" data-col={layout} style={{ "--side-w": `${sideWidth}px` } as CSSProperties}>
         <aside className="side" id="column">
           <div className="side-top">
             {toggle}
@@ -201,33 +272,52 @@ export function App() {
             <ul>
               {projects.map((p) => (
                 <li key={p.root}>
-                  <button className="side-item" aria-current={here(p.root) && section === "overview" ? "page" : undefined} disabled={locked} onClick={() => goto(p.root, "overview")} title={p.path}>
-                    <i className={`dot ${p.problem ? "bad" : p.plan ? "warn" : "ok"}`} aria-hidden="true" />
-                    <span className="side-name">{p.name}</span>
+                  <button
+                    className="side-item project"
+                    aria-current={here(p.root) && section === "overview" ? "page" : undefined}
+                    aria-label={p.name}
+                    disabled={locked}
+                    onClick={() => goto(p.root, "overview")}
+                    title={collapsed ? `${p.name}: ${p.path}` : p.path}
+                  >
+                    <span className={`side-tile ${p.problem ? "bad" : p.plan ? "warn" : "ok"}`} aria-hidden="true">{initials(p.name)}</span>
+                    <span className="side-label">{p.name}</span>
                   </button>
                   {here(p.root) && (
                     <ul className="side-sub" aria-label={`Sections of ${p.name}`}>
-                      {SECTIONS.map((sec) => (
-                        <li key={sec.id}>
-                          <button className="side-item" aria-current={section === sec.id ? "page" : undefined} disabled={locked} onClick={() => goto(p.root, sec.id)}>
-                            {sec.label}
-                            {sec.id === "databases" && <span className="count">{p.branches}</span>}
-                          </button>
-                        </li>
-                      ))}
+                      {SECTIONS.map((sec) => {
+                        const Icon = SECTION_ICONS[sec.id];
+                        return (
+                          <li key={sec.id}>
+                            <button className="side-item" aria-current={section === sec.id ? "page" : undefined} aria-label={sec.label} title={collapsed ? sec.label : undefined} disabled={locked} onClick={() => goto(p.root, sec.id)}>
+                              <Icon />
+                              <span className="side-label">{sec.label}</span>
+                              {sec.id === "databases" && <span className="count">{p.branches}</span>}
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </li>
               ))}
             </ul>
-            <button className="side-item add" onClick={startAdd} disabled={locked}>Add project</button>
+            {overview && projects.length === 0 && <p className="side-empty">No projects yet. Add a git repository that runs Postgres in Docker Compose.</p>}
+            <button className="side-item add" onClick={startAdd} disabled={locked} aria-label="Add project" title={collapsed ? "Add project" : undefined}>
+              <PlusIcon />
+              <span className="side-label">Add project</span>
+            </button>
           </nav>
           <div className="side-foot">
-            <button className="side-item" aria-current={view === "settings" ? "page" : undefined} disabled={locked} onClick={() => setView("settings")}>Settings</button>
+            <button className="side-item" aria-current={view === "settings" ? "page" : undefined} aria-label="Settings" title={collapsed ? "Settings" : undefined} disabled={locked} onClick={() => setView("settings")}>
+              <SettingsIcon />
+              <span className="side-label">Settings</span>
+            </button>
             <p className="side-disk" title={disk?.host_limited ? "Docker Desktop's disk can only grow as far as this host drive allows" : undefined}>
               {disk ? `${gb(disk.free_bytes)} GB free of ${gb(disk.total_bytes)} GB${disk.host_limited ? " on this PC's drive" : ""}` : "Disk space shows once a database is running."}
             </p>
           </div>
+          {!collapsed && <SideResizer width={sideWidth} onWidth={setSideWidth} />}
         </aside>
         <main className="canvas-main">
           {view === "settings" ? (
@@ -248,9 +338,9 @@ export function App() {
             <div className="pane">
               <header className="pane-head">
                 <h1>{project.name}</h1>
-                <p className="pane-lead">{lead(project, pinned?.root === project.root)}</p>
+                {!project.plan && <p className="pane-lead">{lead(project, false)}</p>}
                 <div className="pane-tools">
-                  <span className="where">{where(project)}</span>
+                  <span className="where">{where(project, false)}</span>
                   <button className="btn" onClick={refresh} disabled={loading || pinned !== null}>{loading ? "Reading…" : "Refresh"}</button>
                 </div>
               </header>
@@ -345,7 +435,7 @@ export function App() {
             <div className="lead">
               <p>{project ? lead(project, pinned?.root === project.root) : loadError ? "Something went wrong" : projects.length === 0 && overview ? "Set up a project" : " "}</p>
               <div className="lead-side">
-                {project && <span className="where">{where(project)}</span>}
+                {project && <span className="where">{where(project, true)}</span>}
                 {project && (
                   <button className="text-button" onClick={() => setOpen(project.root)} disabled={pinned !== null}>
                     Open project
@@ -429,12 +519,13 @@ function lead(p: ProjectView, applying: boolean): ReactNode {
   return <>{p.name} is on the right database</>;
 }
 
-/** Where the project is, how it routes, and (when a plan waits) what the app uses now. */
-function where(p: ProjectView): ReactNode {
+/** Where the project is, how it routes, and (when a plan waits and the plan
+ * doesn't show it itself) what the app uses now. */
+function where(p: ProjectView, still: boolean): ReactNode {
   const parts: ReactNode[] = [p.path];
   if (p.mode === "proxy") parts.push(`proxy ${p.listen?.replace(/^.*:/, ":") ?? ""}`);
   else if (p.mode) parts.push("env file");
-  if (p.plan && p.active_db && !pendingOnly(p.plan)) parts.push(<>the app is still on <span className="db">{p.active_db}</span></>);
+  if (still && p.plan && p.active_db && !pendingOnly(p.plan)) parts.push(<>the app is still on <span className="db">{p.active_db}</span></>);
   return <Units items={parts} />;
 }
 

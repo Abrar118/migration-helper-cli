@@ -147,12 +147,11 @@ export function Proof({ root, name, op, plan, title, warnings = [], disk, freed 
                 <b className={`num ink-${ink(step)}`}>{i + 1}</b>
                 <span className="step-text" title={command(step)}>{describe(step)}</span>
                 {m && <span className="meta">{m}</span>}
-                {plain && <span className={`step-kind ink-${ink(step)}`}>{label(step)}</span>}
-              </li>
+                              </li>
             );
           })}
         </ol>
-        {records > 0 && (
+        {!plain && records > 0 && (
           <p className="records">Also updates sidetrack's records ({records === 1 ? "1 entry" : `${records} entries`}).</p>
         )}
 
@@ -178,7 +177,7 @@ export function Proof({ root, name, op, plan, title, warnings = [], disk, freed 
           <div>
             <Fact plan={plan} drops={drops} />
           </div>
-          <div>
+          {(!plain || (disk && added !== freed)) && <div>
             <h3>{plain ? "Free disk space on the Docker host" : "Disk on the Docker host"}</h3>
             {disk ? (
               <p className="big">
@@ -191,10 +190,10 @@ export function Proof({ root, name, op, plan, title, warnings = [], disk, freed 
             )}
             {plain && disk && (
               <p className="fact-sub">
-                {added === freed ? "Unchanged: nothing is copied or deleted." : added > freed ? `This plan copies ${bytes(added - freed)} of data.` : `Deleting frees ${bytes(freed - added)}.`}
+                {added > freed ? `This plan copies ${bytes(added - freed)} of data.` : `Deleting frees ${bytes(freed - added)}.`}
               </p>
             )}
-          </div>
+          </div>}
         </div>
       </div>
 
@@ -211,8 +210,7 @@ export function Proof({ root, name, op, plan, title, warnings = [], disk, freed 
           {phase.at === "review" && (
             <>
               <h3>{plain ? (destructive ? "Ready to apply, and it deletes data" : "Ready to apply") : "OK to apply"}</h3>
-              {plain && !destructive && <p className="signoff-note">Nothing runs until you click Apply.</p>}
-              {destructive && (
+                            {destructive && (
                 <label className="confirm">
                   <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
                   <span>{confirmText(plan, drops)} This can't be undone.</span>
@@ -361,7 +359,7 @@ function Fact({ plan, drops }: { plan: Plan; drops: string[] }) {
       if (plan.schema) {
         return (
           <>
-            <h3>{plain ? "Tables and columns the app will see" : "Schema change"}</h3>
+            <h3>{plain ? "Tables and columns" : "Schema change"}</h3>
             <SchemaFacts plan={plan} />
           </>
         );
@@ -450,21 +448,21 @@ function BeforeAfter({ plan, drops }: { plan: Plan; drops: string[] }) {
     now = ["The app uses now", <Db>{route.from_db}</Db>];
     after = ["After you apply", <Db>{route.to_db}</Db>];
     why = clone
-      ? <><Db>{branch?.git_branch}</Db> has no database yet, so a copy of <Db>{clone.source}</Db> is made for it first. Then the app is pointed at it.</>
-      : <>The checked-out git branch already has its own database, so the app is pointed at it. <Db>{route.from_db}</Db> is kept as it is; switching back later is just as quick.</>;
+      ? <>A copy of <Db>{clone.source}</Db> is made for <Db>{branch?.git_branch}</Db> first.</>
+      : <><Db>{route.from_db}</Db> is kept as it is.</>;
   } else if (plan.kind === "create" && branch) {
     now = ["Copied from", clone ? <Db>{clone.source}</Db> : "Nothing (empty)"];
     after = ["New database", <Db>{branch.db_name}</Db>];
-    why = <>A database for <Db>{branch.git_branch}</Db>, ready for when you check it out. The app keeps using its current database.</>;
+    why = <>Ready for when you check out <Db>{branch.git_branch}</Db>.</>;
   } else if (plan.kind === "reset" && clone) {
     const db = find(plan, "rename_database")?.to;
     now = ["Database", <Db>{db}</Db>];
     after = ["Replaced with a fresh copy of", <Db>{clone.source}</Db>];
-    why = <>Everything written to <Db>{db}</Db> since it was made is thrown away. It keeps its name, so the app doesn't need to change.</>;
+    why = <>What was written to <Db>{db}</Db> since then is thrown away; the name stays.</>;
   } else if (drops.length > 0) {
     now = ["Deletes", drops.length === 1 ? <Db>{drops[0]}</Db> : `${drops.length} databases`];
     after = ["Afterwards", "Gone from the server"];
-    why = <>Deleted databases can't be brought back. Check the list below before you apply.</>;
+    why = <>Deleted databases can't be brought back.</>;
   } else {
     return null;
   }
@@ -495,9 +493,6 @@ function SchemaFacts({ plan }: { plan: Plan }) {
     ];
     return (
       <>
-        <p className="fact-sub">
-          <Db>{s.to_db}</Db> compared with <Db>{s.from_db}</Db>, the one the app uses now.
-        </p>
         {rows.length === 0 ? (
           <p className="fact-v">Same tables and columns</p>
         ) : (

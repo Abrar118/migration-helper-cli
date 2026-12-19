@@ -13,6 +13,9 @@
   --spot: #e10600;
   --key-bg: #1a1a1a;
   --key-fg: #ffffff;
+  /* Selection, the main button, focus and checks. Key black by day, indigo at night. */
+  --primary: #1a1a1a;
+  --primary-fg: #ffffff;
   --on-light-ink: #1a1a1a; /* text on cyan and yellow, both themes */
   --ui: "Familjen Grotesk", system-ui, sans-serif;
   --mono: "Courier Prime", ui-monospace, monospace;
@@ -22,25 +25,29 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --table: #121212;
-    --paper: #1c1c1c;
-    --ink: #f0f0ee;
-    --soft: #a6a6a6;
-    --rule: #333333;
-    --key-bg: #f0f0ee;
-    --key-fg: #121212;
+    --table: #08090a;
+    --paper: #161718;
+    --ink: #f7f8f8;
+    --soft: #8a8f98;
+    --rule: #23252a;
+    --key-bg: #f7f8f8;
+    --key-fg: #08090a;
+    --primary: #5e6ad2;
+    --primary-fg: #ffffff;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --table: #121212;
-  --paper: #1c1c1c;
-  --ink: #f0f0ee;
-  --soft: #a6a6a6;
-  --rule: #333333;
-  --key-bg: #f0f0ee;
-  --key-fg: #121212;
+  --table: #08090a;
+  --paper: #161718;
+  --ink: #f7f8f8;
+  --soft: #8a8f98;
+  --rule: #23252a;
+  --key-bg: #f7f8f8;
+  --key-fg: #08090a;
+  --primary: #5e6ad2;
+  --primary-fg: #ffffff;
   color-scheme: dark;
 }
 
@@ -63,7 +70,7 @@ body {
 button { font: inherit; color: inherit; cursor: pointer; }
 button:disabled { cursor: not-allowed; }
 
-:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 
 h1, h2, h3, p, dl, dd, ul, ol { margin: 0; }
 
@@ -142,7 +149,7 @@ code, .nw { white-space: nowrap; }
 /* A long error never runs past the column: three lines, the rest in the tooltip and on the sheet. */
 .row-button .state.problem { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .row-button .state.problem { color: var(--ink); font-weight: 600; }
-.row-button[aria-current="true"] { background: var(--ink); color: var(--paper); }
+.row-button[aria-current="true"] { background: var(--primary); color: var(--primary-fg); }
 .row-button[aria-current="true"] .state { color: var(--paper); }
 .row-button[aria-current="true"]:focus-visible { outline-color: var(--paper); outline-offset: -6px; }
 
@@ -152,7 +159,7 @@ code, .nw { white-space: nowrap; }
 .big small { font-size: 22px; font-weight: 600; letter-spacing: 0; margin-left: 6px; white-space: nowrap; }
 .disk .of { font-size: 15px; color: var(--soft); margin-top: 8px; }
 .meter { height: 10px; background: var(--table); margin-top: 14px; }
-.meter i { display: block; height: 100%; background: var(--ink); }
+.meter i { display: block; height: 100%; background: var(--primary); }
 
 /* ------------------------------------------------------------ light table */
 
@@ -288,7 +295,7 @@ code, .nw { white-space: nowrap; }
 .signoff .row { display: flex; gap: 10px; margin-top: 2px; }
 
 .primary, .secondary { height: 46px; border: 2px solid var(--ink); font-size: 17px; font-weight: 600; padding: 0 18px; transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out); }
-.primary { flex: 1; background: var(--ink); color: var(--paper); }
+.primary { flex: 1; background: var(--primary); color: var(--primary-fg); }
 .primary:hover:not(:disabled) { background: var(--paper); color: var(--ink); }
 .secondary { background: var(--paper); color: var(--ink); }
 .secondary:hover { background: var(--table); }
@@ -299,7 +306,7 @@ code, .nw { white-space: nowrap; }
 
 .confirm { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
 .confirm input { margin-top: 3px; accent-color: var(--spot); width: 16px; height: 16px; }
-.confirm.key input { accent-color: var(--ink); }
+.confirm.key input { accent-color: var(--primary); }
 
 /* Add project: the column's link, and the parts of its sheet a proof doesn't have. */
 .add-row { padding: 14px 28px; border-top: 1px solid var(--rule); }
@@ -365,7 +372,7 @@ code, .nw { white-space: nowrap; }
 .containers ul { list-style: none; padding: 0; display: grid; gap: 4px; }
 .containers li { display: flex; align-items: baseline; gap: 10px; font-size: 17px; }
 .containers li i { flex: none; width: 10px; height: 10px; border: 1px solid var(--ink); align-self: center; }
-.containers li[data-running="true"] i { background: var(--ink); }
+.containers li[data-running="true"] i { background: var(--primary); }
 .containers li[data-running="unknown"] i { border-color: var(--rule); }
 .svc-state { margin-left: auto; font-size: 15px; color: var(--soft); text-align: right; }
 .containers li[data-running="false"] .svc-state { color: var(--ink); font-weight: 600; }
@@ -387,7 +394,7 @@ code, .nw { white-space: nowrap; }
 .node-state { display: block; font-size: 15px; color: var(--soft); margin-top: 3px; }
 .node-state strong, .snaps strong { color: var(--ink); font-weight: 600; }
 .node-state .db { overflow-wrap: anywhere; }
-.node[aria-current="true"] { background: var(--ink); color: var(--paper); }
+.node[aria-current="true"] { background: var(--primary); color: var(--primary-fg); }
 .node[aria-current="true"] .node-size,
 .node[aria-current="true"] .node-state,
 .node[aria-current="true"] .node-state strong { color: var(--paper); }
@@ -421,7 +428,7 @@ code, .nw { white-space: nowrap; }
   border-radius: 0;
   background: var(--paper);
   color: var(--ink);
-  caret-color: var(--ink);
+  caret-color: var(--primary);
   font: inherit;
   font-size: 17px;
   padding: 0 12px;
@@ -440,6 +447,7 @@ code, .nw { white-space: nowrap; }
 .drops { list-style: none; padding: 0; font-size: 18px; line-height: 1.4; }
 .standalone-row { display: flex; align-items: center; gap: 18px; margin-top: 22px; }
 .standalone-row .primary { flex: none; }
+.standalone-row + .slug.standalone { margin-top: 28px; }
 
 /* ---------------------------------------------------------------- settings */
 
@@ -449,7 +457,7 @@ code, .nw { white-space: nowrap; }
 .theme-option { display: flex; gap: 14px; align-items: flex-start; padding: 14px 16px; border-top: 1px solid var(--rule); cursor: pointer; }
 .theme-option:last-of-type { border-bottom: 1px solid var(--rule); }
 .theme-option:hover { background: var(--table); }
-.theme-option input { margin-top: 5px; accent-color: var(--ink); width: 16px; height: 16px; }
+.theme-option input { margin-top: 5px; accent-color: var(--primary); width: 16px; height: 16px; }
 .theme-name { display: block; font-size: 17px; font-weight: 600; }
 .theme-hint { display: block; font-size: 15px; color: var(--soft); }
 .setting .db { font-size: 17px; margin-bottom: 6px; overflow-wrap: anywhere; }

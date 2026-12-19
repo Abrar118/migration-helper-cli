@@ -13,11 +13,12 @@ colors:
   spot-red: "#e10600"
   on-light-ink: "#1a1a1a"
   on-strong-ink: "#ffffff"
-  light-table-night: "#121212"
-  paper-night: "#1c1c1c"
-  key-night: "#f0f0ee"
-  soft-ink-night: "#a6a6a6"
-  rule-night: "#333333"
+  light-table-night: "#08090a"
+  paper-night: "#161718"
+  key-night: "#f7f8f8"
+  primary-night: "#5e6ad2"
+  soft-ink-night: "#8a8f98"
+  rule-night: "#23252a"
 typography:
   figure:
     fontFamily: "Familjen Grotesk, system-ui, sans-serif"
@@ -185,7 +186,7 @@ Density is low and the scale is large. Rows carry a 24px name and one plain sent
 Neutral paper and key black carry the interface; four printing inks carry meaning and nothing else.
 
 ### Primary
-- **Key Black** (light `key-black`, dark `key-night`): the default ink. Text, the Apply button, the selected project row, crop marks, the slug rule, the sign-off border, the focus ring and the disk meter fill. Key-family step patches (services and connections) use it too. In dark mode it inverts to near-white, with near-black text on it.
+- **Key Black** (light `key-black`, dark `key-night`): the default ink. Text, the Apply button, the selected project row, crop marks, the slug rule, the sign-off border, the focus ring and the disk meter fill. Key-family step patches (services and connections) use it too. In dark mode text and key-family patches invert to near-white `#f7f8f8`; the Apply button, the selected row and node, the focus ring, checkboxes, the caret and the meter fill take the indigo `primary-night` `#5e6ad2` with white text (`--primary`; key black by day).
 
 ### Secondary
 - **Process Cyan** (`process-cyan`): database copy, create, freeze and rename steps. Text on it is `on-light-ink` in both themes.
@@ -206,7 +207,7 @@ Neutral paper and key black carry the interface; four printing inks carry meanin
 
 **The Spot Rule.** Spot red marks a drop and nothing else. A plan that drops a database turns its sign-off box and Apply red; a plan that drops nothing has no red on the sheet.
 
-**The Same Inks At Night Rule.** The dark theme changes only the table, paper, key, soft and rule values. The process and spot inks keep the same values and roles.
+**The Same Inks At Night Rule.** The dark theme (Linear-style near-black bases) changes only the table, paper, key, soft, rule and primary values. The process and spot inks keep the same values and roles.
 
 ## Typography
 
@@ -336,8 +337,8 @@ For people who find Press Proof's big type and inks too much. Plain system type 
 
 ### Tokens
 - **Type:** the system stack (`-apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans`) at 13px/1.5; page titles 18px 600; small text 12px. Code and database names in `ui-monospace` (SF Mono, Cascadia Mono, Menlo, Consolas) at 12px. No display sizes; the biggest number on a plan is 22px.
-- **Neutrals (light / dark):** ground `#f6f8fa` / `#0d1117`, panel `#ffffff` / `#151b23`, ink `#1f2328` / `#e6edf3`, soft `#59636e` / `#9198a1`, rule `#d1d9e0` / `#3d444d`, hover `#eef1f4` / `#212830`.
-- **Roles:** accent blue `#0969da` / `#4493f8` for selection, links and focus; green `#1a7f37` / `#3fb950` for running and Apply; amber `#9a6700` / `#d29922` for "worth knowing"; red `#cf222e` / `#f85149` for stopped, deletes and a drop plan's Apply. Each has a soft tint for badges and callouts.
+- **Neutrals (light / dark):** ground `#f6f8fa` / `#08090a`, panel (sidebar, header) `#ffffff` / `#0f1011`, raised (the sheet, nodes, popovers) `#ffffff` / `#161718`, ink `#1f2328` / `#f7f8f8`, soft `#59636e` / `#8a8f98`, rule `#d1d9e0` / `#23252a`, hover `#eef1f4` / `#28282c`.
+- **Roles:** accent blue `#0969da` / violet `#7170ff` for selection, links and focus; green `#1a7f37` / `#27a644` for running; Apply (`--primary`) green `#1a7f37` by day, indigo `#5e6ad2` at night; amber `#9a6700` / `#f0bf00` for "worth knowing"; red `#cf222e` / `#eb5757` for stopped, deletes and a drop plan's Apply. Each has a soft tint for badges and callouts.
 - **Node types (light / dark),** shown as a 7% tint and a half-strength border: git `#8250df` / `#a371f7`, database `#0969da` / `#4493f8`, snapshot `#1b7c83` / `#39c5cf`, image `#bc4c00` / `#f0883e`, source folder `#9a6700` / `#d29922`, container `#bf3989` / `#db61a2`, database container `#0550ae` / `#79c0ff`, volume `#1a7f37` / `#3fb950`, mounted folder `#6e7781` / `#9198a1`, `sidetrack.toml` `#57606a` / `#b1bac4`, routing `#cf6a00` / `#ffa657`, migrations `#7d4e00` / `#e3b341`.
 - **Shape:** 6px radius on controls, 8px on nodes, cards and panels; 1px borders; one soft shadow (`0 8px 24px` at 12%) only on things that float (the node card, the dock, the key).
 
