@@ -970,6 +970,10 @@ fn pick_routing(
         .candidates
         .iter()
         .filter(|c| c.database == active_db && !c.tracked && !c.elsewhere)
+        // An app service reads the name from its compose file: an env file no
+        // service reads isn't what it uses, so rewriting it would leave the app
+        // on the old database. Still listed, for the user to pick on purpose.
+        .filter(|c| inline.is_empty() || c.from_service || !c.services.is_empty())
         .collect();
     // What app services read comes first, the one most of them share winning;
     // then what the env files hold on their own.
@@ -1969,6 +1973,30 @@ mod tests {
             .unwrap()
             .validate()
             .unwrap();
+    }
+
+    /// Razorbill again, with the same URL also in a .env no service reads: the
+    /// app reads the inline value, so rewriting .env would leave it behind.
+    #[test]
+    fn inline_url_wins_over_an_env_file_no_service_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "migrations/001.sql", "");
+        write(
+            dir.path(),
+            ".env",
+            "SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/razorbill\n",
+        );
+        let views = inline_jdbc_views("jdbc:postgresql://db:5432/razorbill", "");
+        let d = detect(dir.path(), dir.path(), &views).unwrap();
+        assert!(d.routing.is_none(), "{:?}", d.routing);
+        let problem = d.routing_problem.unwrap();
+        assert!(problem.contains("${DB_NAME:-razorbill}"), "{problem}");
+        // Still listed, so the user can pick it on purpose.
+        assert!(d
+            .candidates
+            .routing
+            .iter()
+            .any(|c| c.file == ".env" && c.variable == "SPRING_DATASOURCE_URL"));
     }
 
     #[test]
