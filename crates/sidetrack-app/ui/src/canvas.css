@@ -151,9 +151,22 @@
   content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px;
   background: var(--accent); opacity: 0; transition: opacity 120ms var(--ease-out);
 }
-.side-resize:hover::after, .side-resize:focus-visible::after, :root[data-resizing] .side-resize::after { opacity: 1; }
-.side-resize:focus-visible { outline: none; }
-:root[data-resizing], :root[data-resizing] * { cursor: col-resize !important; user-select: none; }
+.side-resize:hover::after, .side-resize:focus-visible::after, :root[data-resizing="x"] .side-resize::after { opacity: 1; }
+.side-resize:focus-visible, .panel-resize:focus-visible { outline: none; }
+:root[data-resizing], :root[data-resizing] * { user-select: none; }
+:root[data-resizing="x"], :root[data-resizing="x"] * { cursor: col-resize !important; }
+:root[data-resizing="y"], :root[data-resizing="y"] * { cursor: row-resize !important; }
+
+/* The details panel's top edge, the same handle turned on its side. */
+.panel-resize {
+  position: absolute; left: 0; right: 0; top: -4px; height: 8px; z-index: 7;
+  cursor: row-resize; touch-action: none;
+}
+.panel-resize::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 3px; height: 2px;
+  background: var(--accent); opacity: 0; transition: opacity 120ms var(--ease-out);
+}
+.panel-resize:hover::after, .panel-resize:focus-visible::after, :root[data-resizing="y"] .panel-resize::after { opacity: 1; }
 
 /* Collapsed: a rail of icons and project tiles; names show as tooltips. */
 .canvas-app[data-col="collapsed"] .side { padding: 0 8px 8px; align-items: stretch; }
@@ -281,7 +294,7 @@
 
 /* ------------------------------------------------------------ details panel */
 
-.panel { flex: none; height: 180px; display: flex; flex-direction: column; background: var(--paper); border-top: 1px solid var(--rule); }
+.panel { position: relative; flex: none; height: 180px; display: flex; flex-direction: column; background: var(--paper); border-top: 1px solid var(--rule); }
 .panel.closed { height: auto; }
 .panel-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--rule); }
 .panel.closed .panel-tabs { border-bottom: 0; }

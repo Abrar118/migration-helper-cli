@@ -4,6 +4,7 @@ import { ago, bytes } from "./format";
 import { useProject, type Actions } from "./project";
 import { CreateField, freedBytes, lead, NodeActions, PlanButton, tree, type Node } from "./ProjectPage";
 import { Proof } from "./Proof";
+import { Resizer } from "./Resizer";
 import { Problem, Queries, Sheet } from "./Sheets";
 import { Code, sentence } from "./text";
 import { loadJson, saveJson } from "./theme";
@@ -472,6 +473,10 @@ function structure(d: ProjectDetail, current: string | null): Graph {
 
 // ------------------------------------------------------------ details panel
 
+const PANEL_HEIGHT = "sidetrack.panel-height";
+const PANEL_MIN = 120;
+const PANEL_DEFAULT = 180;
+
 function DetailsPanel({ d, id, tab, onTab, open, onToggle }: { d: ProjectDetail; id: string | null; tab: Tab; onTab: (t: Tab) => void; open: boolean; onToggle: () => void }) {
   const db = id?.startsWith("db:") ? d.db_branches.find((b) => b.db_name === id.slice(3)) : undefined;
   const git = id?.startsWith("git:") ? d.git_branches.find((b) => b.name === id.slice(4)) : db?.git_branch_exists ? d.git_branches.find((b) => b.name === db.git_branch) : undefined;
@@ -481,8 +486,13 @@ function DetailsPanel({ d, id, tab, onTab, open, onToggle }: { d: ProjectDetail;
     { id: "commits", label: git ? `Commits ${git.commits.length}` : "Commits" },
     { id: "warnings", label: warnings.length ? `Warnings ${warnings.length}` : "Warnings" },
   ];
+  const [height, setHeight] = useState(() => loadJson(PANEL_HEIGHT, PANEL_DEFAULT));
+  useEffect(() => saveJson(PANEL_HEIGHT, height), [height]);
+  // Leave the canvas at least a third of the window.
+  const max = Math.max(PANEL_MIN, Math.round(window.innerHeight * 0.66));
   return (
-    <section className={`panel${open ? "" : " closed"}`} aria-label="Details">
+    <section id="details-panel" className={`panel${open ? "" : " closed"}`} aria-label="Details" style={open ? { height: Math.min(height, max) } : undefined}>
+      {open && <Resizer axis="y" className="panel-resize" value={Math.min(height, max)} min={PANEL_MIN} max={max} reset={PANEL_DEFAULT} grow={-1} label="Resize the details panel" controls="details-panel" onChange={setHeight} />}
       <div className="panel-tabs" role="tablist">
         {tabs.map((t) => (
           <button key={t.id} role="tab" aria-selected={open && tab === t.id} onClick={() => { onTab(t.id); if (!open) onToggle(); }}>{t.label}</button>

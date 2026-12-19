@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AddProject } from "./AddProject";
 import { inApp, loadOverview, onCheckout, pickFolder } from "./api";
 import { gb, plural } from "./format";
@@ -6,6 +6,7 @@ import { Proof } from "./Proof";
 import { ProjectList } from "./ProjectList";
 import { ProjectCanvas, SECTIONS, type Section } from "./ProjectCanvas";
 import { ProjectPage } from "./ProjectPage";
+import { Resizer } from "./Resizer";
 import { EmptySheet, InSyncSheet, LoadErrorSheet, ProblemSheet, Sheet } from "./Sheets";
 import { createsDatabase, pendingOnly, target } from "./steps";
 import { LookContext } from "./look";
@@ -35,53 +36,6 @@ function initials(name: string) {
   const words = name.split(/[^A-Za-z0-9]+/).filter(Boolean);
   const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
   return letters.toUpperCase();
-}
-
-/** Drag the sidebar's edge to resize it; arrows do the same from the keyboard, Home resets. */
-function SideResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
-  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const el = e.currentTarget;
-    const start = e.clientX;
-    const from = width;
-    el.setPointerCapture(e.pointerId);
-    document.documentElement.dataset.resizing = "";
-    const move = (ev: PointerEvent) => onWidth(clampSide(from + ev.clientX - start));
-    const up = () => {
-      delete document.documentElement.dataset.resizing;
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  };
-  const onKeyDown = (e: ReactKeyboardEvent) => {
-    const step = e.shiftKey ? 40 : 10;
-    if (e.key === "ArrowLeft") onWidth(clampSide(width - step));
-    else if (e.key === "ArrowRight") onWidth(clampSide(width + step));
-    else if (e.key === "Home") onWidth(SIDE_DEFAULT);
-    else return;
-    e.preventDefault();
-  };
-  return (
-    <div
-      className="side-resize"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize the sidebar"
-      aria-controls="column"
-      aria-valuemin={SIDE_MIN}
-      aria-valuemax={SIDE_MAX}
-      aria-valuenow={width}
-      tabIndex={0}
-      title="Drag to resize. Double-click to reset."
-      onPointerDown={onPointerDown}
-      onDoubleClick={() => onWidth(SIDE_DEFAULT)}
-      onKeyDown={onKeyDown}
-    />
-  );
 }
 
 export function App() {
@@ -317,7 +271,7 @@ export function App() {
               {disk ? `${gb(disk.free_bytes)} GB free of ${gb(disk.total_bytes)} GB${disk.host_limited ? " on this PC's drive" : ""}` : "Disk space shows once a database is running."}
             </p>
           </div>
-          {!collapsed && <SideResizer width={sideWidth} onWidth={setSideWidth} />}
+          {!collapsed && <Resizer axis="x" className="side-resize" value={sideWidth} min={SIDE_MIN} max={SIDE_MAX} reset={SIDE_DEFAULT} grow={1} label="Resize the sidebar" controls="column" onChange={setSideWidth} />}
         </aside>
         <main className="canvas-main">
           {view === "settings" ? (
