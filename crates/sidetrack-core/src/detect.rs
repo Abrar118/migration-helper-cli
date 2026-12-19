@@ -2,11 +2,11 @@
 //! repo files, so it's testable without Docker. Results are always shown to the user
 //! and written to an editable `sidetrack.toml`; nothing is guessed at runtime.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::compose::{ComposeModel, Service};
 use crate::config::{
@@ -21,10 +21,135 @@ pub struct ComposeViews {
     pub raw: ComposeModel,
 }
 
+/// What the user picked in place of what detection chose. Unset fields use
+/// what was found. Keys in messages and `set` are the `sidetrack.toml` ones.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choices {
+    pub db_service: Option<String>,
+    pub db_user: Option<String>,
+    pub routing_file: Option<String>,
+    pub routing_variable: Option<String>,
+    /// App services to recreate after a switch. `Some(vec![])`: none.
+    pub restart: Option<Vec<String>>,
+    /// The database the app connects to now (`routing.database` in proxy mode).
+    pub app_database: Option<String>,
+    pub migrations_dirs: Option<Vec<String>>,
+    /// `Some("")`: no command.
+    pub migrations_command: Option<String>,
+}
+
+impl Choices {
+    pub const KEYS: [&'static str; 8] = [
+        "database.service",
+        "database.user",
+        "routing.file",
+        "routing.variable",
+        "routing.restart",
+        "routing.database",
+        "migrations.dirs",
+        "migrations.command",
+    ];
+
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Set one field by its `sidetrack.toml` key. Lists are comma-separated.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        let value = value.trim();
+        let list = || -> Vec<String> {
+            value
+                .split(',')
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .collect()
+        };
+        let text = || Some(value.to_string());
+        match key.trim() {
+            "database.service" => self.db_service = text(),
+            "database.user" => self.db_user = text(),
+            "routing.file" => self.routing_file = text(),
+            "routing.variable" => self.routing_variable = text(),
+            "routing.restart" => self.restart = Some(list()),
+            "routing.database" => self.app_database = text(),
+            "migrations.dirs" => self.migrations_dirs = Some(list()),
+            "migrations.command" => self.migrations_command = text(),
+            other => bail!(
+                "{other} can't be set here; the keys are {}",
+                Self::KEYS.join(", ")
+            ),
+        }
+        Ok(())
+    }
+}
+
+/// What detection can't read from the compose config and the repo files.
+#[derive(Default)]
+pub struct Facts<'a> {
+    pub choices: Choices,
+    /// Whether a repo-relative path is tracked by git. `None`: nothing is.
+    pub tracked: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+/// One value detection found for a field, and where it came from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Candidate {
+    pub value: String,
+    pub evidence: String,
+}
+
+/// A variable in an env file that holds a database name.
+#[derive(Debug, Clone, Serialize)]
+pub struct RoutingCandidate {
+    /// Relative to the repo root.
+    pub file: String,
+    pub variable: String,
+    /// The database name it holds now. Never the whole value: URLs hold passwords.
+    pub database: String,
+    /// Compose services that read it. Empty: none does (an app on this machine may).
+    pub services: Vec<String>,
+    pub evidence: String,
+    /// Tracked by git, so sidetrack won't rewrite it.
+    pub tracked: bool,
+    #[serde(skip)]
+    score: u8,
+    /// Found by following an app service's variable, not only by reading the file.
+    #[serde(skip)]
+    from_service: bool,
+    /// Its URL points at a host that isn't this project's database: never
+    /// chosen for the user, who may still pick it.
+    #[serde(skip)]
+    elsewhere: bool,
+}
+
+/// Everything found for each field, the chosen value included.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Candidates {
+    /// Services that look like a Postgres server, best first.
+    pub db_services: Vec<Candidate>,
+    /// Database names the app might use now.
+    pub app_databases: Vec<Candidate>,
+    pub routing: Vec<RoutingCandidate>,
+    pub migrations: Vec<Migrations>,
+    /// Every compose service, for picking the database or the ones to recreate.
+    pub services: Vec<String>,
+}
+
+/// A required setting detection couldn't find.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Unresolved {
+    /// The `sidetrack.toml` key to set.
+    pub key: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Detection {
     pub compose_project: String,
+    /// Empty when no database service was found (see `db_problem`).
     pub db_service: String,
+    pub db_problem: Option<String>,
     pub db_image: String,
     pub user: Option<String>,
     /// Set when the user comes from a `POSTGRES_USER_FILE` secret, which must be read in the container.
@@ -38,6 +163,9 @@ pub struct Detection {
     pub inline: Vec<Inline>,
     pub migrations: Migrations,
     pub notes: Vec<String>,
+    pub candidates: Candidates,
+    /// The choices this result was made with.
+    pub choices: Choices,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,7 +182,7 @@ pub struct Inline {
     pub variable: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Migrations {
     pub tool: String,
     pub dirs: Vec<String>,
@@ -63,7 +191,16 @@ pub struct Migrations {
     pub service: Option<String>,
 }
 
-const POSTGRES_IMAGES: [&str; 4] = ["postgres", "postgis", "timescale", "supabase/postgres"];
+const POSTGRES_IMAGES: [&str; 8] = [
+    "postgres",
+    "postgis",
+    "timescale",
+    "supabase/postgres",
+    "pgvector",
+    "paradedb",
+    "citus",
+    "pgrouting",
+];
 
 fn image_name(image: &str) -> String {
     let no_digest = image.split('@').next().unwrap_or(image);
@@ -79,74 +216,186 @@ fn is_postgres_image(image: &str) -> bool {
     POSTGRES_IMAGES.iter().any(|p| name.contains(p))
 }
 
+/// Find the project's setup. Never fails for a missing piece: what couldn't be
+/// found is in `unresolved`, and every chosen value is listed with the others
+/// in `candidates`.
 pub fn detect(root: &Path, compose_dir: &Path, views: &ComposeViews) -> Result<Detection> {
+    detect_with(root, compose_dir, views, &Facts::default())
+}
+
+pub fn detect_with(
+    root: &Path,
+    compose_dir: &Path,
+    views: &ComposeViews,
+    facts: &Facts,
+) -> Result<Detection> {
     let resolved = &views.resolved;
+    let choices = &facts.choices;
     let mut notes = vec![];
+    let mut candidates = Candidates {
+        services: resolved.services.keys().cloned().collect(),
+        ..Default::default()
+    };
 
     // ---- database service
-    let mut dbs: Vec<(&String, &Service)> = resolved
-        .services
-        .iter()
-        .filter(|(_, s)| s.image.as_deref().is_some_and(is_postgres_image))
-        .collect();
-    // Several services can use a Postgres image (e.g. one only for its psql). The
-    // server is the one configured like a server and that others depend on.
-    let score = |name: &str, s: &Service| {
-        let configured = s.environment.keys().any(|k| k.starts_with("POSTGRES_"));
-        let depended_on = resolved
-            .services
-            .values()
-            .any(|o| o.depends_on().iter().any(|d| d == name));
-        2 * configured as u8 + depended_on as u8
-    };
-    dbs.sort_by_key(|(n, s)| std::cmp::Reverse(score(n, s)));
-    let (db_service, db) = match dbs.as_slice() {
-        [] => bail!("no Postgres service found in the compose config (looked for images named {POSTGRES_IMAGES:?})"),
-        [one] => *one,
-        [first, ..] => {
-            notes.push(format!(
-                "found {} Postgres services; using {} (set database.service to change it)",
-                dbs.len(),
-                first.0
+    candidates.db_services = database_candidates(resolved);
+    let mut db_problem = None;
+    let db_service = match &choices.db_service {
+        Some(name) if resolved.services.contains_key(name) => name.clone(),
+        Some(name) => {
+            db_problem = Some(format!(
+                "{name} isn't a service in the compose config (it has {})",
+                candidates.services.join(", ")
             ));
-            *first
+            String::new()
         }
+        None => match candidates.db_services.as_slice() {
+            [] => {
+                db_problem = Some(format!(
+                    "no Postgres service found in the compose config (looked for images named \
+                     {POSTGRES_IMAGES:?}, a Dockerfile built from one, a pg_isready healthcheck \
+                     and port 5432)"
+                ));
+                String::new()
+            }
+            [one] => one.value.clone(),
+            [first, ..] => {
+                notes.push(format!(
+                    "found {} Postgres services; using {} (set database.service to change it)",
+                    candidates.db_services.len(),
+                    first.value
+                ));
+                first.value.clone()
+            }
+        },
     };
-    let db_service = db_service.clone();
-    let user = db.env("POSTGRES_USER").map(str::to_string);
-    let user_file = db.env("POSTGRES_USER_FILE").map(str::to_string);
+    let db = resolved.services.get(&db_service);
+    let detected_user = db.and_then(|s| s.env("POSTGRES_USER")).map(str::to_string);
+    let user = choices.db_user.clone().or(detected_user);
+    let user_file = db
+        .and_then(|s| s.env("POSTGRES_USER_FILE"))
+        .map(str::to_string);
     let effective_user = user.clone().unwrap_or_else(|| "postgres".to_string());
-    let active_db = db
-        .env("POSTGRES_DB")
-        .map(str::to_string)
+    let declared_db = db.and_then(|s| s.env("POSTGRES_DB")).map(str::to_string);
+    // What the server creates on first start: POSTGRES_DB, else the user's name.
+    let server_db = declared_db
+        .clone()
         .unwrap_or_else(|| effective_user.clone());
 
     // ---- app services: anything that depends on or talks to the DB service
+    let db_names: Vec<String> = std::iter::once(db_service.clone())
+        .chain(db.map(Service::aliases).unwrap_or_default())
+        .collect();
     let app_services: Vec<String> = resolved
         .services
         .iter()
-        .filter(|(name, _)| **name != db_service)
-        .filter(|(_, s)| s.depends_on().contains(&db_service) || mentions_host(s, &db_service))
+        .filter(|(name, _)| **name != db_service && !db_service.is_empty())
+        .filter(|(_, s)| {
+            s.depends_on().contains(&db_service)
+                || db_names.iter().any(|name| mentions_host(s, name))
+        })
         .map(|(n, _)| n.clone())
         .collect();
 
-    // ---- routing variable
-    let (routing, routing_problem, inline) = find_routing(
+    // ---- where the database name lives, and which database the app uses
+    let found = find_holders(
         root,
         compose_dir,
         views,
+        &db_service,
         &app_services,
-        &active_db,
-        &mut notes,
+        &server_db,
+        facts,
     );
+    let chosen = chosen_routing(root, choices, &found, facts);
+    let active_db = match (&choices.app_database, &chosen) {
+        (Some(name), _) => name.clone(),
+        (None, Some(Ok(c))) => c.database.clone(),
+        _ => pick_app_database(&found, &server_db, declared_db.is_some(), &mut notes),
+    };
+    candidates.app_databases = app_database_candidates(&found, &declared_db, &effective_user);
+    let (routing, routing_problem, inline) = match chosen {
+        Some(Ok(c)) => (
+            Some(Routing {
+                services: choices
+                    .restart
+                    .clone()
+                    .unwrap_or_else(|| c.services.clone()),
+                file: c.file,
+                variable: c.variable,
+            }),
+            None,
+            found.inline_for(&active_db),
+        ),
+        Some(Err(problem)) => (None, Some(problem), found.inline_for(&active_db)),
+        None => pick_routing(
+            root,
+            compose_dir,
+            views,
+            &found,
+            &active_db,
+            choices,
+            &mut notes,
+        ),
+    };
+    candidates.routing = found.candidates.clone();
 
     // ---- migrations
-    let migrations = detect_migrations(root, resolved, &db_service, &app_services, &mut notes)?;
+    let all = all_migrations(root, resolved, &db_service, &app_services);
+    candidates.migrations = all.iter().map(|(m, _)| m.clone()).collect();
+    if all.len() > 1 {
+        let names: Vec<String> = all
+            .iter()
+            .map(|(m, _)| format!("{} in {}", m.tool, m.dirs.join(", ")))
+            .collect();
+        notes.push(format!(
+            "found {} sets of migrations ({}); using the first (set migrations.dirs and \
+             migrations.command to change it)",
+            all.len(),
+            names.join("; ")
+        ));
+    }
+    let mut migrations = match all.into_iter().next() {
+        Some((m, note)) => {
+            notes.extend(note);
+            m
+        }
+        None => {
+            notes.push(
+                "no migrations found, so a switch only points the app at the branch's database; \
+                 set migrations.dirs and migrations.command to have sidetrack run them"
+                    .into(),
+            );
+            Migrations {
+                tool: "generic".into(),
+                dirs: vec![],
+                command: None,
+                service: None,
+            }
+        }
+    };
+    if let Some(dirs) = &choices.migrations_dirs {
+        for dir in dirs {
+            if !root.join(dir).is_dir() {
+                notes.push(format!("{dir} isn't a folder in this checkout"));
+            }
+        }
+        if *dirs != migrations.dirs {
+            migrations.dirs = dirs.clone();
+        }
+    }
+    if let Some(command) = &choices.migrations_command {
+        if migrations.command.as_deref() != Some(command.as_str()) {
+            migrations.command = (!command.is_empty()).then(|| command.clone());
+            migrations.service = None;
+        }
+    }
 
     Ok(Detection {
         compose_project: resolved.name.clone(),
+        db_image: db.and_then(|s| s.image.clone()).unwrap_or_default(),
         db_service,
-        db_image: db.image.clone().unwrap_or_default(),
+        db_problem,
         user,
         user_file,
         active_db,
@@ -156,116 +405,680 @@ pub fn detect(root: &Path, compose_dir: &Path, views: &ComposeViews) -> Result<D
         inline,
         migrations,
         notes,
+        candidates,
+        choices: choices.clone(),
     })
+}
+
+/// Services that look like a Postgres server, best first, each with why.
+fn database_candidates(resolved: &ComposeModel) -> Vec<Candidate> {
+    let mut found: Vec<(u8, &String, Vec<String>)> = vec![];
+    for (name, s) in &resolved.services {
+        let mut why = vec![];
+        let mut score = 0;
+        if let Some(image) = s.image.as_deref().filter(|i| is_postgres_image(i)) {
+            why.push(format!("image {image}"));
+            score += 8;
+        } else if let Some(from) = dockerfile_base(s).filter(|i| is_postgres_image(i)) {
+            why.push(format!("its Dockerfile is built FROM {from}"));
+            score += 8;
+        }
+        if s.healthcheck_runs("pg_isready") {
+            why.push("its healthcheck runs pg_isready".into());
+            score += 4;
+        }
+        if s.listens_on(5432) {
+            why.push("it listens on port 5432".into());
+            score += 1;
+        }
+        if why.is_empty() {
+            continue;
+        }
+        // Several services can use a Postgres image (e.g. one only for its psql). The
+        // server is the one configured like a server and that others depend on.
+        if s.environment.keys().any(|k| k.starts_with("POSTGRES_")) {
+            why.push("it has POSTGRES_* settings".into());
+            score += 2;
+        }
+        if resolved
+            .services
+            .values()
+            .any(|o| o.depends_on().iter().any(|d| d == name))
+        {
+            why.push("other services depend on it".into());
+            score += 1;
+        }
+        found.push((score, name, why));
+    }
+    found.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
+    found
+        .into_iter()
+        .map(|(_, name, why)| Candidate {
+            value: name.clone(),
+            evidence: why.join("; "),
+        })
+        .collect()
+}
+
+/// The image a service's Dockerfile builds its final stage from.
+fn dockerfile_base(s: &Service) -> Option<String> {
+    let text = std::fs::read_to_string(s.dockerfile()?).ok()?;
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            words
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("FROM"))
+                .then(|| words.find(|w| !w.starts_with("--")))
+                .flatten()
+        })
+        .next_back()
+        .map(str::to_string)
+}
+
+/// The host of a URL value (`scheme://user:pw@host:port/…`, or JDBC's `//host:port/…`).
+fn url_host(value: &str) -> Option<&str> {
+    let rest = &value[value.find("://")? + 3..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = authority.rsplit('@').next()?;
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next()?,
+        None => host.split(':').next()?,
+    };
+    (!host.is_empty()).then_some(host)
 }
 
 fn mentions_host(s: &Service, host: &str) -> bool {
     s.environment.values().flatten().any(|v| {
         v == host
+            || url_host(v) == Some(host)
             || v.contains(&format!("@{host}:"))
             || v.contains(&format!("@{host}/"))
             || v.ends_with(&format!("@{host}"))
     })
 }
 
-/// Rank variables that could hold the DB name: URLs first, then *DB*/*DATABASE* names.
-fn routing_score(key: &str, value: &str, active_db: &str) -> Option<u8> {
-    if envfile::db_name_in_value(value).as_deref() != Some(active_db) {
+/// Key parts that mean "not the database name", matched as whole words:
+/// `REPORTING_DATABASE_URL` holds "PORT" but isn't a port.
+const NOT_A_NAME: [&str; 8] = [
+    "USER", "USERNAME", "PASSWORD", "PASS", "PWD", "HOST", "HOSTNAME", "PORT",
+];
+
+/// Key parts that name another kind of store (`REDIS_DB=0` isn't ours).
+const OTHER_STORES: [&str; 10] = [
+    "REDIS",
+    "MONGO",
+    "MONGODB",
+    "MYSQL",
+    "MARIADB",
+    "MSSQL",
+    "ELASTIC",
+    "CLICKHOUSE",
+    "CACHE",
+    "CELERY",
+];
+
+fn is_postgres_url(value: &str) -> bool {
+    let scheme = value.split("://").next().unwrap_or_default().to_lowercase();
+    ["postgres", "pgsql", "postgis", "ecto"]
+        .iter()
+        .any(|s| scheme.contains(s))
+}
+
+fn names_a_database(key: &str) -> bool {
+    let last = key.rsplit('_').next().unwrap_or(key);
+    key == "PGDATABASE"
+        || ["DB", "DATABASE", "DBNAME"].contains(&last)
+        || key.ends_with("DB_NAME")
+        || key.ends_with("DATABASE_NAME")
+}
+
+/// The older, looser key test, kept for values that equal the server's database.
+fn may_name_a_database(key: &str) -> bool {
+    key.contains("DATABASE") || key.ends_with("_DB") || key.contains("DB_NAME")
+}
+
+fn is_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ['_', '-', '.'].contains(&c))
+}
+
+/// Whether `key = value` could hold a database name, and which: URLs score 3,
+/// plain names 2. `server_db` (POSTGRES_DB) is accepted under looser rules.
+fn holder(key: &str, value: &str, server_db: &str) -> Option<(u8, String)> {
+    let db = envfile::db_name_in_value(value)?;
+    let k = key.to_uppercase();
+    if k.split('_').any(|part| NOT_A_NAME.contains(&part)) || !is_identifier(&db) {
         return None;
     }
-    let k = key.to_uppercase();
-    if ["USER", "PASSWORD", "PASS", "HOST", "PORT"]
-        .iter()
-        .any(|bad| k.contains(bad))
-    {
+    let same = db == server_db;
+    let other_store = k.split('_').any(|part| OTHER_STORES.contains(&part))
+        || db.chars().all(|c| c.is_ascii_digit());
+    if other_store && !same {
         return None;
     }
     if value.contains("://") {
-        Some(3)
-    } else if k.contains("DATABASE")
-        || k.ends_with("_DB")
-        || k.contains("DB_NAME")
-        || k == "PGDATABASE"
-    {
-        Some(2)
+        (same || is_postgres_url(value)).then_some((3, db))
     } else {
-        None
+        (names_a_database(&k) || (same && may_name_a_database(&k))).then_some((2, db))
     }
 }
 
-fn find_routing(
+/// A database name written directly in a service's compose `environment:`.
+#[derive(Debug, Clone)]
+struct InlineHolder {
+    service: String,
+    variable: String,
+    database: String,
+}
+
+/// Every place a database name was found.
+#[derive(Debug, Default)]
+struct Holders {
+    /// Env-file variables, each once.
+    candidates: Vec<RoutingCandidate>,
+    inline: Vec<InlineHolder>,
+    /// Variables that hold a name but can't be rewritten: (service, database, why).
+    problems: Vec<(String, String, String)>,
+}
+
+impl Holders {
+    fn inline_for(&self, db: &str) -> Vec<Inline> {
+        self.inline
+            .iter()
+            .filter(|i| i.database == db)
+            .map(|i| Inline {
+                service: i.service.clone(),
+                variable: i.variable.clone(),
+            })
+            .collect()
+    }
+
+    fn add(&mut self, mut c: RoutingCandidate) {
+        match self
+            .candidates
+            .iter_mut()
+            .find(|o| o.file == c.file && o.variable == c.variable)
+        {
+            Some(known) => {
+                for s in c.services.drain(..) {
+                    if !known.services.contains(&s) {
+                        known.services.push(s);
+                    }
+                }
+                known.from_service |= c.from_service;
+            }
+            None => self.candidates.push(c),
+        }
+    }
+}
+
+/// Env files worth reading even when no compose service names them: an app
+/// that runs on this machine reads them itself.
+const ENV_FILE_NAMES: [&str; 6] = [
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.development.local",
+    ".env.dev",
+    ".env.docker",
+];
+
+/// Hosts that mean "the database on this machine", besides compose service names.
+const LOCAL_HOSTS: [&str; 5] = [
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "0.0.0.0",
+    "host.docker.internal",
+];
+
+fn find_holders(
     root: &Path,
     compose_dir: &Path,
     views: &ComposeViews,
+    db_service: &str,
     app_services: &[String],
-    active_db: &str,
-    notes: &mut Vec<String>,
-) -> (Option<Routing>, Option<String>, Vec<Inline>) {
-    // (file, variable) → services that read the DB name from it
-    let mut sources: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    let mut problems = vec![];
-    let mut inline = vec![];
+    server_db: &str,
+    facts: &Facts,
+) -> Holders {
+    let mut out = Holders::default();
+    let tracked = |file: &str| facts.tracked.is_some_and(|f| f(file));
+    // A URL naming some other host (a shared staging server, say) isn't the
+    // database sidetrack branches. Any compose service may front ours (pgbouncer).
+    let elsewhere = |value: &str| {
+        url_host(value).is_some_and(|host| {
+            !LOCAL_HOSTS.contains(&host)
+                && !views.resolved.services.contains_key(host)
+                && !views
+                    .resolved
+                    .services
+                    .values()
+                    .any(|s| s.aliases().iter().any(|a| a == host))
+        })
+    };
 
+    // What each app service reads, followed back to the file it comes from.
     for svc in app_services {
         let Some(resolved) = views.resolved.services.get(svc) else {
             continue;
         };
-        let best = resolved
-            .environment
-            .iter()
-            .filter_map(|(k, v)| Some((routing_score(k, v.as_deref()?, active_db)?, k)))
-            .max_by_key(|(score, _)| *score)
-            .map(|(_, k)| k.clone());
-        let Some(var) = best else { continue };
-        match locate_variable(root, compose_dir, views, svc, &var, active_db) {
-            Ok(Some((file, variable))) => sources
-                .entry((file, variable))
-                .or_default()
-                .push(svc.clone()),
-            Ok(None) => {
-                problems.push(inline_problem(
-                    root,
-                    compose_dir,
-                    views,
-                    svc,
-                    &var,
-                    active_db,
-                ));
-                inline.push(Inline {
-                    service: svc.clone(),
-                    variable: var,
-                });
+        // The best variable for each database name this service mentions.
+        let mut best: BTreeMap<String, (u8, &String)> = BTreeMap::new();
+        for (k, v) in &resolved.environment {
+            let Some((score, db)) = v.as_deref().and_then(|v| holder(k, v, server_db)) else {
+                continue;
+            };
+            if best.get(&db).is_none_or(|(s, _)| score >= *s) {
+                best.insert(db, (score, k));
             }
-            Err(e) => problems.push(format!("{svc}: {e}")),
+        }
+        for (db, (score, var)) in best {
+            match locate_variable(root, compose_dir, views, svc, var, &db) {
+                Ok(Some((file, variable))) => out.add(RoutingCandidate {
+                    tracked: tracked(&file),
+                    file,
+                    variable,
+                    database: db,
+                    services: vec![svc.clone()],
+                    evidence: String::new(),
+                    score,
+                    from_service: true,
+                    elsewhere: resolved.env(var).is_some_and(elsewhere),
+                }),
+                Ok(None) => out.inline.push(InlineHolder {
+                    service: svc.clone(),
+                    variable: var.clone(),
+                    database: db,
+                }),
+                Err(e) => out.problems.push((svc.clone(), db, format!("{e}"))),
+            }
         }
     }
 
-    let Some(((file, variable), services)) = sources.iter().max_by_key(|(_, s)| s.len()) else {
-        let msg = if problems.is_empty() {
-            format!("no app service has a variable holding the database name {active_db}")
-        } else {
+    // The env files themselves.
+    let mut files: Vec<PathBuf> = vec![];
+    for dir in [compose_dir, root] {
+        files.extend(ENV_FILE_NAMES.iter().map(|n| dir.join(n)));
+    }
+    files.extend(
+        views
+            .env_files
+            .services
+            .values()
+            .flat_map(|s| s.env_file.iter().map(|f| PathBuf::from(&f.path))),
+    );
+    let mut seen = BTreeSet::new();
+    for path in files {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let file = relative(root, &path);
+        let mut keys = BTreeSet::new();
+        for entry in envfile::parse(&content).into_iter().rev() {
+            // The last definition of a key is the one in effect.
+            if !keys.insert(entry.key.clone()) {
+                continue;
+            }
+            let Some((score, db)) = holder(&entry.key, &entry.value, server_db) else {
+                continue;
+            };
+            // Only app services: the database itself, or a cache, may share the
+            // env file, and must not be recreated on every switch.
+            let services = views
+                .env_files
+                .services
+                .iter()
+                .filter(|(name, s)| {
+                    *name != db_service
+                        && app_services.contains(name)
+                        && s.env_file.iter().any(|f| Path::new(&f.path) == path)
+                        && !s.environment.contains_key(&entry.key)
+                })
+                .map(|(n, _)| n.clone())
+                .collect();
+            out.add(RoutingCandidate {
+                tracked: tracked(&file),
+                file: file.clone(),
+                variable: entry.key,
+                database: db,
+                services,
+                evidence: String::new(),
+                score,
+                from_service: false,
+                elsewhere: elsewhere(&entry.value),
+            });
+        }
+    }
+
+    for c in &mut out.candidates {
+        c.evidence = match (c.services.is_empty(), c.tracked) {
+            (_, true) => "tracked by git, so sidetrack won't rewrite it".into(),
+            (true, false) => "no Compose service reads it; an app on this machine may".into(),
+            (false, false) => format!("read by {}", c.services.join(", ")),
+        };
+        if c.elsewhere {
+            c.evidence
+                .push_str("; its URL points at another host, not this project's database");
+        }
+    }
+    out
+}
+
+/// The routing variable the user picked, checked against the files.
+/// `None` when they picked nothing.
+fn chosen_routing(
+    root: &Path,
+    choices: &Choices,
+    found: &Holders,
+    facts: &Facts,
+) -> Option<Result<RoutingCandidate, String>> {
+    let (file, variable) = match (&choices.routing_file, &choices.routing_variable) {
+        (None, None) => return None,
+        (Some(f), Some(v)) => (f.clone(), v.clone()),
+        // One half picked: take the other from what was found.
+        (file, variable) => {
+            let matches: Vec<&RoutingCandidate> = found
+                .candidates
+                .iter()
+                .filter(|c| file.as_ref().is_none_or(|f| *f == c.file))
+                .filter(|c| variable.as_ref().is_none_or(|v| *v == c.variable))
+                .collect();
+            match matches.as_slice() {
+                [one] => (one.file.clone(), one.variable.clone()),
+                [] => {
+                    return Some(Err(match (file, variable) {
+                        (Some(f), _) => format!(
+                            "no variable in {f} holds a database name; set routing.variable too"
+                        ),
+                        (_, Some(v)) => {
+                            format!("{v} isn't in an env file sidetrack read; set routing.file too")
+                        }
+                        _ => unreachable!("handled above"),
+                    }))
+                }
+                several => {
+                    let all: Vec<String> = several
+                        .iter()
+                        .map(|c| format!("{} in {}", c.variable, c.file))
+                        .collect();
+                    return Some(Err(format!(
+                        "that matches {}; set both routing.file and routing.variable",
+                        all.join(", ")
+                    )));
+                }
+            }
+        }
+    };
+    Some(check_routing(root, &file, &variable, found, facts))
+}
+
+fn check_routing(
+    root: &Path,
+    file: &str,
+    variable: &str,
+    found: &Holders,
+    facts: &Facts,
+) -> Result<RoutingCandidate, String> {
+    let inside = !Path::new(file).is_absolute()
+        && !Path::new(file)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+    if !inside {
+        return Err(format!(
+            "{file} is outside the repository; routing.file is relative to the repo root"
+        ));
+    }
+    let Ok(content) = std::fs::read_to_string(root.join(file)) else {
+        return Err(format!("{file} can't be read"));
+    };
+    if facts.tracked.is_some_and(|f| f(file)) {
+        return Err(format!(
+            "{file} is tracked by git, so sidetrack won't rewrite it (the DB name would end up \
+             in commits); move {variable} into an untracked env file"
+        ));
+    }
+    // The same checks a switch makes, without writing anything.
+    let (_, database) = envfile::set_db_name(&content, variable, "sidetrack_check")
+        .map_err(|e| format!("{file}: {e}"))?;
+    let known = found
+        .candidates
+        .iter()
+        .find(|c| c.file == file && c.variable == variable);
+    Ok(RoutingCandidate {
+        file: file.to_string(),
+        variable: variable.to_string(),
+        database,
+        services: known.map(|c| c.services.clone()).unwrap_or_default(),
+        evidence: String::new(),
+        tracked: false,
+        score: 3,
+        from_service: known.is_some_and(|c| c.from_service),
+        elsewhere: false,
+    })
+}
+
+/// Which database the app uses now. The server's own (POSTGRES_DB) when
+/// something points at it; otherwise the one name the app's settings agree on.
+fn pick_app_database(
+    found: &Holders,
+    server_db: &str,
+    declared: bool,
+    notes: &mut Vec<String>,
+) -> String {
+    let named = |db: &str| {
+        found.candidates.iter().any(|c| c.database == db)
+            || found.inline.iter().any(|i| i.database == db)
+    };
+    if named(server_db) {
+        return server_db.to_string();
+    }
+    // Only strong evidence may overrule the server: a URL, or what a service reads.
+    let others: BTreeSet<&str> = found
+        .candidates
+        .iter()
+        .filter(|c| (c.score >= 3 || c.from_service) && !c.elsewhere)
+        .filter(|c| !c.variable.to_uppercase().contains("TEST"))
+        .map(|c| c.database.as_str())
+        .chain(found.inline.iter().map(|i| i.database.as_str()))
+        .collect();
+    match others.into_iter().collect::<Vec<_>>().as_slice() {
+        [one] => {
+            notes.push(if declared {
+                format!(
+                    "the database service creates {server_db}, but the app's settings point at \
+                     {one}; using {one} (set routing.variable or routing.database to change it)"
+                )
+            } else {
+                format!("the app's settings point at {one}, so that's taken as its database")
+            });
+            one.to_string()
+        }
+        [] => server_db.to_string(),
+        several => {
+            notes.push(format!(
+                "the app's settings name several databases ({}); pick the one it uses",
+                several.join(", ")
+            ));
+            server_db.to_string()
+        }
+    }
+}
+
+fn app_database_candidates(
+    found: &Holders,
+    declared: &Option<String>,
+    user: &str,
+) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = vec![];
+    let mut add = |value: &str, evidence: String| {
+        if !out.iter().any(|c| c.value == value) {
+            out.push(Candidate {
+                value: value.to_string(),
+                evidence,
+            });
+        }
+    };
+    if let Some(db) = declared {
+        add(db, "POSTGRES_DB on the database service".into());
+    }
+    for c in &found.candidates {
+        add(&c.database, format!("{} in {}", c.variable, c.file));
+    }
+    for i in &found.inline {
+        add(
+            &i.database,
+            format!("{} on {} in the compose file", i.variable, i.service),
+        );
+    }
+    if declared.is_none() {
+        add(user, "the server's default: the user's name".into());
+    }
+    out
+}
+
+/// Choose the variable to rewrite among those holding `active_db`.
+fn pick_routing(
+    root: &Path,
+    compose_dir: &Path,
+    views: &ComposeViews,
+    found: &Holders,
+    active_db: &str,
+    choices: &Choices,
+    notes: &mut Vec<String>,
+) -> (Option<Routing>, Option<String>, Vec<Inline>) {
+    let inline = found.inline_for(active_db);
+    let mut problems: Vec<String> = found
+        .inline
+        .iter()
+        .filter(|i| i.database == active_db)
+        .map(|i| inline_problem(root, compose_dir, views, &i.service, &i.variable, active_db))
+        .collect();
+    problems.extend(
+        found
+            .problems
+            .iter()
+            .filter(|(_, db, _)| db == active_db)
+            .map(|(svc, _, e)| format!("{svc}: {e}")),
+    );
+    let usable: Vec<&RoutingCandidate> = found
+        .candidates
+        .iter()
+        .filter(|c| c.database == active_db && !c.tracked && !c.elsewhere)
+        .collect();
+    // What app services read comes first, the one most of them share winning;
+    // then what the env files hold on their own.
+    let best = usable
+        .iter()
+        .filter(|c| c.from_service)
+        .max_by_key(|c| c.services.len())
+        .or_else(|| {
+            usable
+                .iter()
+                .max_by_key(|c| (c.score, c.services.len(), c.file == ".env"))
+        });
+    let Some(best) = best else {
+        let tracked: Vec<String> = found
+            .candidates
+            .iter()
+            .filter(|c| c.database == active_db && c.tracked)
+            .map(|c| {
+                format!(
+                    "{} is in {}, which is tracked by git, so sidetrack won't rewrite it; move \
+                     {} into an untracked env file (for example .env) and check again, or use \
+                     proxy routing",
+                    c.variable, c.file, c.variable
+                )
+            })
+            .collect();
+        problems.extend(tracked);
+        problems.extend(
+            found
+                .candidates
+                .iter()
+                .filter(|c| c.database == active_db && !c.tracked && c.elsewhere)
+                .map(|c| {
+                    format!(
+                        "{} in {} points at another host, not this project's database service, \
+                         so it isn't chosen for you; set routing.file and routing.variable if \
+                         it is the one to rewrite",
+                        c.variable, c.file
+                    )
+                }),
+        );
+        let msg = if !problems.is_empty() {
             problems.join("; ")
+        } else if let Some(hint) = example_hint(root, compose_dir, active_db) {
+            hint
+        } else {
+            format!("no app service has a variable holding the database name {active_db}")
         };
         return (None, Some(msg), inline);
     };
-    for ((f, v), s) in &sources {
-        if (f, v) != (file, variable) {
+    for c in usable.iter().filter(|c| c.from_service) {
+        if (&c.file, &c.variable) != (&best.file, &best.variable) {
             notes.push(format!(
-                "{} read the DB name from {v} in {f}; v1 only rewrites {variable} in {file}, so they would stay on the old database",
-                s.join(", ")
+                "{} read the DB name from {} in {}; v1 only rewrites {} in {}, so they would stay on the old database",
+                c.services.join(", "),
+                c.variable,
+                c.file,
+                best.variable,
+                best.file
             ));
         }
+    }
+    if best.services.is_empty() && choices.restart.is_none() {
+        notes.push(format!(
+            "no Compose service reads {} from {}; restart your app yourself after a switch, or \
+             set routing.restart",
+            best.variable, best.file
+        ));
     }
     notes.extend(problems);
     (
         Some(Routing {
-            file: file.clone(),
-            variable: variable.clone(),
-            services: services.clone(),
+            file: best.file.clone(),
+            variable: best.variable.clone(),
+            services: choices
+                .restart
+                .clone()
+                .unwrap_or_else(|| best.services.clone()),
         }),
         None,
         inline,
     )
+}
+
+/// A fresh clone often has `.env.example` but no `.env` yet.
+fn example_hint(root: &Path, compose_dir: &Path, active_db: &str) -> Option<String> {
+    for dir in [compose_dir, root] {
+        if dir.join(".env").exists() {
+            continue;
+        }
+        for name in [".env.example", ".env.sample", ".env.template", ".env.dist"] {
+            let Ok(content) = std::fs::read_to_string(dir.join(name)) else {
+                continue;
+            };
+            let variable = envfile::parse(&content)
+                .into_iter()
+                .find(|e| holder(&e.key, &e.value, active_db).is_some())
+                .map(|e| e.key);
+            if let Some(variable) = variable {
+                let example = relative(root, &dir.join(name));
+                let env = relative(root, &dir.join(".env"));
+                return Some(format!(
+                    "there's no {env} yet: copy {example} to {env} (it defines {variable}), keep \
+                     {env} out of git, then check again"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// What to do when `var` is written directly in compose `environment:`: the
@@ -465,13 +1278,8 @@ struct Found {
     command: String,
 }
 
-fn detect_migrations(
-    root: &Path,
-    resolved: &ComposeModel,
-    db_service: &str,
-    app_services: &[String],
-    notes: &mut Vec<String>,
-) -> Result<Migrations> {
+/// Every set of migrations in the repo, in the order detection prefers them.
+fn find_migration_tools(root: &Path) -> Vec<Found> {
     let files = walk(root, 4);
     let rel = |p: &Path| relative(root, p);
     let named = |n: &'static str| {
@@ -479,8 +1287,9 @@ fn detect_migrations(
             .iter()
             .filter(move |p| p.file_name().is_some_and(|f| f == n))
     };
+    let mut found = vec![];
 
-    let found = if let Some(ini) = named("alembic.ini").next() {
+    for ini in named("alembic.ini") {
         let dir = ini.parent().unwrap_or(root);
         let text = std::fs::read_to_string(ini).unwrap_or_default();
         let script = text
@@ -492,15 +1301,16 @@ fn detect_migrations(
             })
             .map(|s| s.trim().replace("%(here)s/", "").replace("%(here)s", "."))
             .unwrap_or_else(|| "alembic".into());
-        Some(Found {
+        found.push(Found {
             tool: "alembic",
             dirs: vec![rel(&dir
                 .join(script.trim_start_matches("./"))
                 .join("versions"))],
             anchor: ini.clone(),
             command: "alembic upgrade head".into(),
-        })
-    } else if let Some(manage) = named("manage.py").next() {
+        });
+    }
+    if let Some(manage) = named("manage.py").next() {
         let mut dirs: Vec<String> = files
             .iter()
             .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n == "migrations"))
@@ -517,28 +1327,33 @@ fn detect_migrations(
             .map(|p| rel(p))
             .collect();
         dirs.sort();
-        (!dirs.is_empty()).then(|| Found {
-            tool: "django",
-            dirs,
-            anchor: manage.clone(),
-            command: "python manage.py migrate".into(),
-        })
-    } else if let Some(schema) = named("schema.prisma").next() {
+        if !dirs.is_empty() {
+            found.push(Found {
+                tool: "django",
+                dirs,
+                anchor: manage.clone(),
+                command: "python manage.py migrate".into(),
+            });
+        }
+    }
+    for schema in named("schema.prisma") {
         let dir = schema.parent().unwrap_or(root);
-        Some(Found {
+        found.push(Found {
             tool: "prisma",
             dirs: vec![rel(&dir.join("migrations"))],
             anchor: dir.parent().unwrap_or(root).join("package.json"),
             command: "npx prisma migrate deploy".into(),
-        })
-    } else if root.join("db/migrate").is_dir() {
-        Some(Found {
+        });
+    }
+    if root.join("db/migrate").is_dir() {
+        found.push(Found {
             tool: "rails",
             dirs: vec!["db/migrate".into()],
             anchor: root.join("Gemfile"),
             command: "bin/rails db:migrate".into(),
-        })
-    } else if let Some(dir) = files.iter().find(|p| {
+        });
+    }
+    for dir in files.iter().filter(|p| {
         p.is_dir()
             && p.ends_with("db/migration")
             && std::fs::read_dir(p)
@@ -547,58 +1362,107 @@ fn detect_migrations(
                 .flatten()
                 .any(|e| e.file_name().to_string_lossy().starts_with('V'))
     }) {
-        Some(Found {
+        found.push(Found {
             tool: "flyway",
             dirs: vec![rel(dir)],
             anchor: dir.clone(),
             command: "flyway migrate".into(),
-        })
-    } else if let Some(knex) = files.iter().find(|p| {
+        });
+    }
+    for knex in files.iter().filter(|p| {
         p.file_name()
             .is_some_and(|f| f.to_string_lossy().starts_with("knexfile."))
     }) {
         let dir = knex.parent().unwrap_or(root);
-        Some(Found {
+        found.push(Found {
             tool: "knex",
             dirs: vec![rel(&dir.join("migrations"))],
             anchor: knex.clone(),
             command: "npx knex migrate:latest".into(),
-        })
-    } else {
-        files
-            .iter()
-            .find(|p| p.is_dir() && p.file_name().is_some_and(|n| n == "migrations"))
-            .map(|d| Found {
-                tool: "generic",
-                dirs: vec![rel(d)],
-                anchor: d.clone(),
-                command: String::new(),
-            })
-    };
-
-    let Some(found) = found else {
-        notes.push(
-            "no migrations folder found; set migrations.dirs and migrations.command by hand".into(),
+        });
+    }
+    // A bare `migrations` folder only counts when no known tool was found:
+    // most tools above keep one too.
+    if found.is_empty() {
+        found.extend(
+            files
+                .iter()
+                .find(|p| p.is_dir() && p.file_name().is_some_and(|n| n == "migrations"))
+                .map(|d| Found {
+                    tool: "generic",
+                    dirs: vec![rel(d)],
+                    anchor: d.clone(),
+                    command: String::new(),
+                }),
         );
-        return Ok(Migrations {
+    }
+    found
+}
+
+/// Every set of migrations with the command that runs it, each with a note
+/// when there's something to tell the user about it.
+fn all_migrations(
+    root: &Path,
+    resolved: &ComposeModel,
+    db_service: &str,
+    app_services: &[String],
+) -> Vec<(Migrations, Option<String>)> {
+    find_migration_tools(root)
+        .into_iter()
+        .map(|found| locate_migrations(root, found, resolved, db_service, app_services))
+        .collect()
+}
+
+/// The first set of migrations found, or an empty "generic" one.
+#[cfg(test)]
+fn detect_migrations(
+    root: &Path,
+    resolved: &ComposeModel,
+    db_service: &str,
+    app_services: &[String],
+    notes: &mut Vec<String>,
+) -> Result<Migrations> {
+    match all_migrations(root, resolved, db_service, app_services)
+        .into_iter()
+        .next()
+    {
+        Some((m, note)) => {
+            notes.extend(note);
+            Ok(m)
+        }
+        None => Ok(Migrations {
             tool: "generic".into(),
             dirs: vec![],
             command: None,
             service: None,
-        });
-    };
+        }),
+    }
+}
 
+/// Work out where `found`'s command runs: its own container, a service that
+/// mounts the files, or this machine.
+fn locate_migrations(
+    root: &Path,
+    found: Found,
+    resolved: &ComposeModel,
+    db_service: &str,
+    app_services: &[String],
+) -> (Migrations, Option<String>) {
     if found.command.is_empty() {
-        notes.push(format!(
-            "{} looks like a migrations folder but the tool is unknown; set migrations.command",
+        let note = format!(
+            "{} looks like a migrations folder but the tool is unknown; set migrations.command \
+             to have sidetrack run them (until then it only says which are pending)",
             found.dirs[0]
-        ));
-        return Ok(Migrations {
-            tool: found.tool.into(),
-            dirs: found.dirs,
-            command: None,
-            service: None,
-        });
+        );
+        return (
+            Migrations {
+                tool: found.tool.into(),
+                dirs: found.dirs,
+                command: None,
+                service: None,
+            },
+            Some(note),
+        );
     }
 
     // Flyway often runs as its own one-off container.
@@ -608,12 +1472,15 @@ fn detect_migrations(
                 .as_deref()
                 .is_some_and(|i| image_name(i).contains("flyway"))
         }) {
-            return Ok(Migrations {
-                tool: "flyway".into(),
-                dirs: found.dirs,
-                command: Some(format!("docker compose run --rm {name} migrate")),
-                service: Some(name.clone()),
-            });
+            return (
+                Migrations {
+                    tool: "flyway".into(),
+                    dirs: found.dirs,
+                    command: Some(format!("docker compose run --rm {name} migrate")),
+                    service: Some(name.clone()),
+                },
+                None,
+            );
         }
     }
 
@@ -656,24 +1523,30 @@ fn detect_migrations(
                 }
                 _ => found.command.clone(),
             };
-            return Ok(Migrations {
-                tool: found.tool.into(),
-                dirs: found.dirs,
-                command: Some(format!("docker compose exec -T {name} {cmd}")),
-                service: Some(name.clone()),
-            });
+            return (
+                Migrations {
+                    tool: found.tool.into(),
+                    dirs: found.dirs,
+                    command: Some(format!("docker compose exec -T {name} {cmd}")),
+                    service: Some(name.clone()),
+                },
+                None,
+            );
         }
     }
-    notes.push(format!(
+    let note = format!(
         "no compose service mounts {}; the migration command will run on your machine",
         relative(root, &anchor_dir)
-    ));
-    Ok(Migrations {
-        tool: found.tool.into(),
-        dirs: found.dirs,
-        command: Some(found.command),
-        service: None,
-    })
+    );
+    (
+        Migrations {
+            tool: found.tool.into(),
+            dirs: found.dirs,
+            command: Some(found.command),
+            service: None,
+        },
+        Some(note),
+    )
 }
 
 fn container_listen(linux_host: bool, has_containers: bool) -> Option<&'static str> {
@@ -681,6 +1554,42 @@ fn container_listen(linux_host: bool, has_containers: bool) -> Option<&'static s
 }
 
 impl Detection {
+    /// The required settings that are still missing, each with the
+    /// `sidetrack.toml` key that fills it. Empty: `to_config` will succeed.
+    pub fn unresolved(&self, proxy: bool) -> Vec<Unresolved> {
+        let mut out = vec![];
+        let mut add = |key: &str, message: String| {
+            out.push(Unresolved {
+                key: key.into(),
+                message,
+            })
+        };
+        if let Some(problem) = &self.db_problem {
+            add("database.service", problem.clone());
+        }
+        // Proxy mode only needs the name the app connects with; a URL written in
+        // the compose file, or the user's word, is enough.
+        let proxy_knows = proxy && (!self.inline.is_empty() || self.choices.app_database.is_some());
+        if self.routing.is_none() && !proxy_knows {
+            let problem = self
+                .routing_problem
+                .clone()
+                .unwrap_or_else(|| "no routing variable found".into());
+            if proxy {
+                add(
+                    "routing.database",
+                    format!(
+                        "{problem}; set routing.database to the database name your app connects to"
+                    ),
+                );
+            } else {
+                add("routing.variable", problem);
+            }
+        }
+        // Migrations are optional: without them a switch only repoints the app.
+        out
+    }
+
     /// Turn findings into a config. `user` must be known (resolve `user_file` first).
     /// With `proxy`, a DB name written directly in compose is fine: the app keeps
     /// its URL and the proxy routes it.
@@ -690,32 +1599,25 @@ impl Detection {
         proxy: bool,
         compose_files: Vec<String>,
     ) -> Result<Config> {
+        if let Some(first) = self.unresolved(proxy).first() {
+            bail!("{}", first.message);
+        }
         let (file, variable, mut restart) = match &self.routing {
             Some(r) => (r.file.clone(), r.variable.clone(), r.services.clone()),
-            None if proxy && !self.inline.is_empty() => Default::default(),
-            None => bail!(
-                "{}",
-                self.routing_problem
-                    .as_deref()
-                    .unwrap_or("no routing variable found")
+            None => (
+                String::new(),
+                String::new(),
+                self.choices.restart.clone().unwrap_or_default(),
             ),
         };
-        if proxy {
+        if proxy && self.choices.restart.is_none() {
             for i in &self.inline {
                 if !restart.contains(&i.service) {
                     restart.push(i.service.clone());
                 }
             }
         }
-        anyhow::ensure!(
-            !self.migrations.dirs.is_empty(),
-            "no migration folder found; set migrations.dirs"
-        );
-        let command = self
-            .migrations
-            .command
-            .clone()
-            .context("no migration command found; set migrations.command")?;
+        let command = self.migrations.command.clone().unwrap_or_default();
         let command = match command.strip_prefix("docker compose ") {
             Some(tail) if !compose_files.is_empty() => {
                 let mut prefix = "docker compose".to_string();
@@ -745,7 +1647,12 @@ impl Detection {
                 autostart: None,
             },
             migrations: MigrationsConfig {
-                tool: self.migrations.tool.clone(),
+                // Nothing found and nothing set: say so, rather than "generic".
+                tool: if self.migrations.dirs.is_empty() && command.is_empty() {
+                    "none".into()
+                } else {
+                    self.migrations.tool.clone()
+                },
                 dirs: self.migrations.dirs.clone(),
                 command,
                 seed: None,
@@ -771,10 +1678,18 @@ impl Detection {
     pub fn render(&self, proxy: bool) -> String {
         let mut s = String::new();
         s.push_str(&format!("Compose project:  {}\n", self.compose_project));
-        s.push_str(&format!(
-            "Database:         {} ({})\n",
-            self.db_service, self.db_image
-        ));
+        match &self.db_problem {
+            Some(problem) => s.push_str(&format!("Database:         ✗ {problem}\n")),
+            None => s.push_str(&format!(
+                "Database:         {} ({})\n",
+                self.db_service,
+                if self.db_image.is_empty() {
+                    "built from a Dockerfile"
+                } else {
+                    &self.db_image
+                }
+            )),
+        }
         s.push_str(&format!(
             "  user:           {}\n",
             self.user.as_deref().unwrap_or(if self.user_file.is_some() {
@@ -813,25 +1728,35 @@ impl Detection {
             (None, Some(p)) => s.push_str(&format!("DB name lives in: ✗ {p}\n")),
             (None, None) => {}
         }
-        s.push_str(&format!(
-            "Migrations:       {} in {}\n",
-            self.migrations.tool,
-            if self.migrations.dirs.is_empty() {
-                "?".into()
-            } else {
-                self.migrations.dirs.join(", ")
-            }
-        ));
-        s.push_str(&format!(
-            "  command:        {}\n",
-            self.migrations.command.as_deref().unwrap_or("?")
-        ));
+        if self.migrations.dirs.is_empty() && self.migrations.command.is_none() {
+            s.push_str("Migrations:       none (a switch only repoints the app)\n");
+        } else {
+            s.push_str(&format!(
+                "Migrations:       {} in {}\n",
+                self.migrations.tool,
+                if self.migrations.dirs.is_empty() {
+                    "?".into()
+                } else {
+                    self.migrations.dirs.join(", ")
+                }
+            ));
+            s.push_str(&format!(
+                "  command:        {}\n",
+                self.migrations
+                    .command
+                    .as_deref()
+                    .unwrap_or("none (sidetrack runs nothing)")
+            ));
+        }
         for n in &self.notes {
             s.push_str(&format!("  ! {n}\n"));
         }
         s
     }
 }
+
+#[cfg(test)]
+mod shapes;
 
 #[cfg(test)]
 mod tests {

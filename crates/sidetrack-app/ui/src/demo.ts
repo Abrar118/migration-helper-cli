@@ -1,7 +1,7 @@
 // Demo data for running the UI in a plain browser (`npm run dev`), where there is
 // no Rust side. It is synthetic, and the app labels it "Demo data" on screen.
 
-import type { AddPreview, Commit, DbBranchView, Op, Overview, Plan, ProjectDetail, Report, ServiceView, Step, StructureView } from "./types";
+import { NO_CHOICES, type AddPreview, type Choices, type Commit, type DbBranchView, type Op, type Overview, type Plan, type ProjectDetail, type Report, type ServiceView, type Step, type StructureView } from "./types";
 import { visibleSteps } from "./steps";
 import { bytes } from "./format";
 
@@ -456,9 +456,115 @@ function deleteSteps(b: DbBranchView): Step[] {
 
 let demoDbStarted = false;
 
+let demoFolders = 0;
+
+/** Two repos to add, in turn: one detection reads in full, one it can't finish. */
+export function demoPickFolder(): string {
+  return demoFolders++ % 2 === 0 ? "/home/dev/code/inventory" : "/home/dev/code/ledger";
+}
+
+/**
+ * A repo whose app runs outside Compose: two variables hold a database name,
+ * and its migrations folder has no known tool. The user's choices finish it.
+ */
+function demoLedger(dir: string, composeFiles: string[], proxy: boolean, choices: Choices): AddPreview {
+  const found = [
+    { file: ".env", variable: "DATABASE_URL", database: "ledger_dev", services: [], evidence: "no Compose service reads it; an app on this machine may", tracked: false },
+    { file: ".env", variable: "ANALYTICS_DATABASE_URL", database: "stats", services: [], evidence: "no Compose service reads it; an app on this machine may", tracked: false },
+    { file: "config/shared.env", variable: "DATABASE_URL", database: "ledger_dev", services: [], evidence: "tracked by git, so sidetrack won't rewrite it", tracked: true },
+  ];
+  const picked = choices.routing_variable
+    ? found.find((c) => c.variable === choices.routing_variable && c.file === (choices.routing_file ?? c.file) && !c.tracked) ?? null
+    : null;
+  const service = choices.db_service ?? "postgres";
+  const user = choices.db_user ?? "ledger";
+  const dirs = choices.migrations_dirs ?? ["database/migrations"];
+  const command = choices.migrations_command || null;
+  const restart = choices.restart ?? [];
+  const activeDb = choices.app_database ?? picked?.database ?? "postgres";
+  const routingProblem = choices.routing_variable && !picked
+    ? `${choices.routing_variable} is not defined in ${choices.routing_file ?? "an env file sidetrack read"}`
+    : "no app service has a variable holding the database name postgres";
+  const unresolved = [
+    ...(picked || (proxy && choices.app_database) ? [] : [proxy
+      ? { key: "routing.database", message: `${routingProblem}; set routing.database to the database name your app connects to` }
+      : { key: "routing.variable", message: routingProblem }]),
+  ];
+  const config = unresolved.length ? null : {
+    database: { engine: "postgres", service, user },
+    routing: { mode: proxy ? "proxy" : "env", file: picked?.file ?? "", variable: picked?.variable ?? "", restart, ...(proxy ? { database: activeDb } : {}) },
+    compose: { files: composeFiles },
+    migrations: { tool: "generic", dirs, command: command ?? "" },
+    git: { main_branch: "main" },
+  };
+  const toml = config && `[database]
+engine = "postgres"
+service = ${JSON.stringify(service)}
+user = ${JSON.stringify(user)}
+
+[routing]
+mode = ${JSON.stringify(config.routing.mode)}
+${picked ? `file = ${JSON.stringify(picked.file)}\nvariable = ${JSON.stringify(picked.variable)}\n` : ""}restart = ${JSON.stringify(restart)}
+${proxy ? `database = ${JSON.stringify(activeDb)}\n` : ""}
+[migrations]
+tool = "generic"
+dirs = ${JSON.stringify(dirs)}
+${command ? `command = ${JSON.stringify(command)}\n` : ""}
+[git]
+main_branch = "main"
+`;
+  return {
+    root: dir,
+    name: "ledger",
+    branch: "main",
+    registered: false,
+    detected: {
+      compose_project: "ledger",
+      db_service: service,
+      db_problem: null,
+      db_image: "pgvector/pgvector:pg16",
+      user,
+      active_db: activeDb,
+      app_services: [],
+      routing: picked ? { file: picked.file, variable: picked.variable, services: restart } : null,
+      routing_problem: picked ? null : routingProblem,
+      inline: [],
+      migrations: { tool: "generic", dirs, command, service: null },
+      notes: [
+        ...(picked ? [] : ["the app's settings name several databases (ledger_dev, stats); pick the one it uses"]),
+        ...(picked && choices.restart === null ? [`no Compose service reads ${picked.variable} from ${picked.file}; restart your app yourself after a switch, or set routing.restart`] : []),
+        ...(command ? [] : ["database/migrations looks like a migrations folder but the tool is unknown; set migrations.command to have sidetrack run them (until then it only says which are pending)"]),
+      ],
+      candidates: {
+        db_services: [{ value: "postgres", evidence: "image pgvector/pgvector:pg16; it listens on port 5432; it has POSTGRES_* settings" }],
+        app_databases: [
+          { value: "postgres", evidence: "POSTGRES_DB on the database service" },
+          { value: "ledger_dev", evidence: "DATABASE_URL in .env" },
+          { value: "stats", evidence: "ANALYTICS_DATABASE_URL in .env" },
+        ],
+        routing: found,
+        migrations: [{ tool: "generic", dirs: ["database/migrations"], command: null, service: null }],
+        services: ["mailhog", "postgres"],
+      },
+      choices,
+    },
+    config,
+    toml,
+    unresolved,
+    choices,
+    db_service: service,
+    compose_files: composeFiles,
+    database_running: demoDbStarted,
+    hook_installed: false,
+    proxy_upstream: demoDbStarted ? "127.0.0.1:5432" : null,
+    warnings: [],
+  };
+}
+
 /** A repo that isn't added yet, with its database stopped until "Start the database". */
-export async function demoPreview(dir: string, composeFiles: string[] = [], proxy = false): Promise<AddPreview> {
+export async function demoPreview(dir: string, composeFiles: string[] = [], proxy = false, choices: Choices = NO_CHOICES): Promise<AddPreview> {
   await new Promise((r) => setTimeout(r, 400));
+  if (dir.endsWith("ledger")) return demoLedger(dir, composeFiles, proxy, choices);
   const proxyListen = "127.0.0.1:54321";
   const command = `docker compose${composeFiles.map(file => ` -f '${file.replaceAll("'", "'\\''")}'`).join("")} run --rm flyway migrate`;
   const toml = `[database]
@@ -497,6 +603,15 @@ main_branch = "main"
       inline: [],
       migrations: { tool: "flyway", dirs: ["db/migration"], command: "docker compose run --rm flyway migrate", service: "flyway" },
       notes: [],
+      db_problem: null,
+      candidates: {
+        db_services: [{ value: "db", evidence: "image postgres:16-alpine; it has POSTGRES_* settings; other services depend on it" }],
+        app_databases: [{ value: "inventory_dev", evidence: "POSTGRES_DB on the database service" }],
+        routing: [{ file: ".env", variable: "DB_NAME", database: "inventory_dev", services: ["api", "flyway"], evidence: "read by api, flyway", tracked: false }],
+        migrations: [{ tool: "flyway", dirs: ["db/migration"], command: "docker compose run --rm flyway migrate", service: "flyway" }],
+        services: ["api", "db", "flyway"],
+      },
+      choices,
     },
     config: {
       database: { engine: "postgres", service: "db", user: "app" },
@@ -506,6 +621,10 @@ main_branch = "main"
       git: { main_branch: "main" },
     },
     toml: (proxy ? toml.replace('mode = "env"', `mode = "proxy"\ndatabase = "inventory_dev"\nlisten = "${proxyListen}"`) : toml).replace(/^command = .*$/m, `command = ${JSON.stringify(command)}`) + (composeFiles.length ? `\n[compose]\nfiles = ${JSON.stringify(composeFiles)}\n` : ""),
+    unresolved: [],
+    choices,
+    db_service: "db",
+    compose_files: composeFiles,
     database_running: demoDbStarted,
     hook_installed: false,
     proxy_upstream: demoDbStarted ? "127.0.0.1:5432" : null,
@@ -518,12 +637,13 @@ export async function demoStartDatabase(): Promise<void> {
   demoDbStarted = true;
 }
 
-export async function demoAdd(_root: string, hook: boolean): Promise<string[]> {
+export async function demoAdd(root: string, hook: boolean): Promise<string[]> {
   await new Promise((r) => setTimeout(r, 700));
   demoDbStarted = true;
+  const db = root.endsWith("ledger") ? "ledger_dev" : "inventory_dev";
   return [
     "Wrote sidetrack.toml. It holds no secrets and is safe to commit.",
-    "Linked main → inventory_dev (assuming it has every migration in this checkout).",
-    ...(hook ? ["Hook installed in /home/dev/code/inventory/.git/hooks/post-checkout."] : []),
+    `Linked main → ${db} (assuming it has every migration in this checkout).`,
+    ...(hook ? [`Hook installed in ${root}/.git/hooks/post-checkout.`] : []),
   ];
 }

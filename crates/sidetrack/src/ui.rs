@@ -53,6 +53,16 @@ pub fn ask(question: &str, allow_always: bool, default_yes: bool) -> Result<Answ
     })
 }
 
+/// Ask for a line of text on the terminal. Empty when the user just presses Enter.
+pub fn ask_line(question: &str) -> Result<String> {
+    let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+    write!(tty, "{question} ")?;
+    tty.flush()?;
+    let mut line = String::new();
+    BufReader::new(tty.try_clone()?).read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
 /// Yes/no question for setup steps. `--yes` answers yes; no terminal means no.
 pub fn confirm(question: &str, opts: &Opts) -> Result<bool> {
     if opts.yes {

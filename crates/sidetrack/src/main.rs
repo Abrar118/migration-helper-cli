@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use sidetrack_core::compose::docker_available;
 use sidetrack_core::config::Config;
+use sidetrack_core::detect::{Choices, Detection, Unresolved};
 use sidetrack_core::engine::postgres::format_bytes;
 use sidetrack_core::git::Git;
 use sidetrack_core::init::Setup;
@@ -65,6 +66,12 @@ enum Command {
         /// Compose files to use, in order (repeat for overrides).
         #[arg(short = 'f', long = "compose-file")]
         compose_files: Vec<String>,
+        /// Set what detection got wrong or couldn't find, by its sidetrack.toml key
+        /// (repeatable): database.service, database.user, routing.file,
+        /// routing.variable, routing.restart, routing.database, migrations.dirs,
+        /// migrations.command. Lists are comma-separated.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
     },
     /// Show the current branch, the active database and whether they match.
     Status,
@@ -191,7 +198,8 @@ fn dispatch(command: Command, dir: &Path, opts: &Opts) -> Result<bool> {
             no_hook,
             proxy,
             compose_files,
-        } => init(dir, opts, main_branch, no_hook, proxy, compose_files),
+            set,
+        } => init(dir, opts, main_branch, no_hook, proxy, compose_files, set),
         Command::Status => status(dir, opts),
         Command::List => list(dir, opts),
         Command::Doctor => doctor(dir, opts),
@@ -301,13 +309,52 @@ fn init(
     no_hook: bool,
     proxy: bool,
     compose_files: Vec<String>,
+    set: Vec<String>,
 ) -> Result<bool> {
     let command_dir = std::env::current_dir()?.join(dir);
-    let compose_files = compose_files
+    let compose_files: Vec<String> = compose_files
         .into_iter()
         .map(|file| command_dir.join(file).to_string_lossy().into_owned())
         .collect();
-    let setup = Setup::read(dir, main_branch, proxy, compose_files)?;
+    let mut choices = Choices::default();
+    for pair in &set {
+        let (key, value) = pair
+            .split_once('=')
+            .with_context(|| format!("--set takes KEY=VALUE, got {pair:?}"))?;
+        choices.set(key, value)?;
+    }
+    let read = |choices: &Choices| {
+        Setup::survey(
+            dir,
+            main_branch.clone(),
+            proxy,
+            compose_files.clone(),
+            choices,
+        )
+    };
+    let mut survey = read(&choices)?;
+    // Ask for what detection couldn't find, while there's a terminal to ask on.
+    let can_ask = !opts.yes && !opts.json && ui::has_tty();
+    while let (false, true, Some(found)) = (survey.unresolved.is_empty(), can_ask, &survey.detected)
+    {
+        println!(
+            "Detected so far:
+{}",
+            found.render(proxy)
+        );
+        let before = choices.clone();
+        for missing in &survey.unresolved {
+            ask_setting(&mut choices, missing, found)?;
+        }
+        if choices == before {
+            break;
+        }
+        survey = read(&choices)?;
+    }
+    for note in &survey.notes {
+        println!("Note: {note}");
+    }
+    let setup = survey.into_setup()?;
     if let Some(warning) = setup.cfg.compose.portability_warning() {
         eprintln!("Warning: {warning}");
     }
@@ -394,6 +441,105 @@ fn init(
     }
     println!("Ready. Try `sidetrack status`.");
     Ok(true)
+}
+
+/// Ask for one setting detection couldn't find: a number picks a candidate,
+/// anything else is the value, Enter skips it.
+fn ask_setting(choices: &mut Choices, missing: &Unresolved, found: &Detection) -> Result<()> {
+    println!(
+        "
+✗ {}: {}",
+        missing.key, missing.message
+    );
+    // (what to show, the settings it stands for)
+    let mut options: Vec<(String, Vec<(&str, String)>)> = vec![];
+    match missing.key.as_str() {
+        "database.service" => {
+            let likely = &found.candidates.db_services;
+            for c in likely {
+                options.push((
+                    format!("{} ({})", c.value, c.evidence),
+                    vec![("database.service", c.value.clone())],
+                ));
+            }
+            for s in &found.candidates.services {
+                if !likely.iter().any(|c| &c.value == s) {
+                    options.push((s.clone(), vec![("database.service", s.clone())]));
+                }
+            }
+        }
+        "routing.variable" => {
+            for c in found.candidates.routing.iter().filter(|c| !c.tracked) {
+                options.push((
+                    format!(
+                        "{} in {} (holds {}; {})",
+                        c.variable, c.file, c.database, c.evidence
+                    ),
+                    vec![
+                        ("routing.file", c.file.clone()),
+                        ("routing.variable", c.variable.clone()),
+                    ],
+                ));
+            }
+        }
+        "routing.database" => {
+            for c in &found.candidates.app_databases {
+                options.push((
+                    format!("{} ({})", c.value, c.evidence),
+                    vec![("routing.database", c.value.clone())],
+                ));
+            }
+        }
+        _ => {}
+    }
+    for (i, (label, _)) in options.iter().enumerate() {
+        println!("  {}. {label}", i + 1);
+    }
+    let hint = match (missing.key.as_str(), options.is_empty()) {
+        ("routing.variable", true) => "Env file and variable, as `path/to/.env DATABASE_URL`",
+        ("routing.variable", false) => "A number, or `path/to/.env DATABASE_URL`",
+        ("migrations.dirs", _) => "Folders, comma-separated",
+        (_, true) => "Value",
+        (_, false) => "A number, or another value",
+    };
+    loop {
+        let answer = ui::ask_line(&format!("{hint} (Enter to skip):"))?;
+        if answer.is_empty() {
+            return Ok(());
+        }
+        match apply_answer(choices, missing, &options, &answer) {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("{e:#}"),
+        }
+    }
+}
+
+fn apply_answer(
+    choices: &mut Choices,
+    missing: &Unresolved,
+    options: &[(String, Vec<(&str, String)>)],
+    answer: &str,
+) -> Result<()> {
+    if let Some((_, settings)) = answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| options.get(n.wrapping_sub(1)))
+    {
+        for (key, value) in settings {
+            choices.set(key, value)?;
+        }
+        return Ok(());
+    }
+    if missing.key == "routing.variable" {
+        let (file, variable) = answer
+            .rsplit_once(char::is_whitespace)
+            .context("give the env file, a space, then the variable")?;
+        choices.set("routing.file", file)?;
+        choices.set("routing.variable", variable)?;
+    } else {
+        choices.set(&missing.key, answer)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------- status

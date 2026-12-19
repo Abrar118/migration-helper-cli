@@ -222,9 +222,63 @@ export interface Detection {
   routing: { file: string; variable: string; services: string[] } | null;
   routing_problem: string | null;
   inline: { service: string; variable: string }[];
-  migrations: { tool: string; dirs: string[]; command: string | null; service: string | null };
+  migrations: MigrationsFound;
   notes: string[];
+  /** Why no database service could be chosen, when `db_service` is empty. */
+  db_problem: string | null;
+  candidates: {
+    db_services: Candidate[];
+    app_databases: Candidate[];
+    routing: RoutingCandidate[];
+    migrations: MigrationsFound[];
+    services: string[];
+  };
+  choices: Choices;
 }
+
+export interface MigrationsFound { tool: string; dirs: string[]; command: string | null; service: string | null }
+
+/** One value detection found for a field, and where it came from. */
+export interface Candidate { value: string; evidence: string }
+
+/** A variable in an env file that holds a database name (never the value itself). */
+export interface RoutingCandidate {
+  file: string;
+  variable: string;
+  database: string;
+  services: string[];
+  evidence: string;
+  tracked: boolean;
+}
+
+/** What the user picked in place of what was detected (`detect::Choices`). Null: use what was found. */
+export interface Choices {
+  db_service: string | null;
+  db_user: string | null;
+  routing_file: string | null;
+  routing_variable: string | null;
+  restart: string[] | null;
+  app_database: string | null;
+  migrations_dirs: string[] | null;
+  migrations_command: string | null;
+}
+
+export const NO_CHOICES: Choices = {
+  db_service: null,
+  db_user: null,
+  routing_file: null,
+  routing_variable: null,
+  restart: null,
+  app_database: null,
+  migrations_dirs: null,
+  migrations_command: null,
+};
+
+/** A required setting detection couldn't find, by its sidetrack.toml key. */
+export interface Unresolved { key: string; message: string }
+
+/** What the Add project sheet showed, sent back so the same thing is read again (`add::Shown`). */
+export interface Shown { toml: string | null; compose_files: string[]; proxy: boolean; choices: Choices }
 
 /** The parts of `sidetrack.toml` the Add project sheet shows (`config::Config`). */
 export interface ProjectConfig {
@@ -242,8 +296,13 @@ export interface AddPreview {
   branch: string | null;
   registered: boolean;
   detected: Detection | null;
-  config: ProjectConfig;
-  toml: string;
+  /** Null while a required setting is missing (see `unresolved`). */
+  config: ProjectConfig | null;
+  toml: string | null;
+  unresolved: Unresolved[];
+  choices: Choices;
+  db_service: string | null;
+  compose_files: string[];
   database_running: boolean;
   hook_installed: boolean;
   proxy_upstream: string | null;

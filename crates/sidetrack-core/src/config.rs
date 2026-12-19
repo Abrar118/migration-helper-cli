@@ -114,8 +114,12 @@ pub struct MigrationsConfig {
     /// Detected tool, informational ("alembic", "django", "generic", …).
     pub tool: String,
     /// Directories (relative to the repo root) that hold one file or folder per migration.
+    /// Empty: sidetrack doesn't know the migrations, and a switch only repoints the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<String>,
-    /// Shell command that migrates the *active* database forward.
+    /// Shell command that migrates the *active* database forward. Empty: sidetrack
+    /// runs nothing and says which migrations are pending (the app may run its own).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
     /// Optional shell command that seeds an empty database after migrating.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,10 +216,6 @@ impl Config {
             ),
             other => anyhow::bail!("routing.mode = {other:?} isn't known (use \"env\" or \"proxy\")"),
         }
-        anyhow::ensure!(
-            !self.migrations.dirs.is_empty(),
-            "migrations.dirs must not be empty"
-        );
         Ok(())
     }
 

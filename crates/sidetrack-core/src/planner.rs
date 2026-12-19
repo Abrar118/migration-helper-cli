@@ -545,6 +545,16 @@ impl<'a> Planner<'a> {
     }
 
     fn push_migrations(&self, plan: &mut Plan, db: &str, pending: Vec<String>, target: &FileSet) {
+        // No command: nothing runs, and nothing is recorded as applied (decision 9:
+        // "known applied" must never over-count).
+        if self.cfg.migrations.command.trim().is_empty() {
+            plan.notes.push(format!(
+                "{} migration(s) may not be applied to {db} yet. No migrations.command is set, \
+                 so sidetrack leaves them to you or your app",
+                pending.len()
+            ));
+            return;
+        }
         if self.running_app_services().is_empty() && self.cfg.migrations.command.contains(" exec ")
         {
             plan.warnings.push(format!(
@@ -593,6 +603,12 @@ impl<'a> Planner<'a> {
         let applied = match &base {
             Some(base) => {
                 plan.notes.push(base.why.clone());
+                if from.is_none() && self.cfg.migrations.dirs.is_empty() {
+                    plan.notes.push(format!(
+                        "no migrations.dirs is set, so sidetrack can't check which migrations {} has; {name} is copied from it as is. Set migrations.dirs to have sidetrack pick a compatible base",
+                        base.db_name
+                    ));
+                }
                 if base.db_name == active {
                     pause = self.push_pause(plan, &base.db_name, &running);
                 } else if self.world.elsewhere.contains_key(&base.db_name) {
@@ -656,15 +672,23 @@ impl<'a> Planner<'a> {
             }
             if base.is_none() {
                 if let Some(seed) = &self.cfg.migrations.seed {
-                    plan.push(Step::RunSeed {
-                        command: seed.clone(),
-                    });
+                    if self.cfg.migrations.command.trim().is_empty() {
+                        plan.notes.push(format!(
+                            "migrations.seed is set but no migrations.command, so {name} is left empty and not seeded; seed it after your app has migrated it"
+                        ));
+                    } else {
+                        plan.push(Step::RunSeed {
+                            command: seed.clone(),
+                        });
+                    }
                 }
             }
             plan.push(Step::TouchBranch {
                 db_name: name.to_string(),
             });
-        } else if !migrations::pending(target, &applied).is_empty() {
+        } else if !migrations::pending(target, &applied).is_empty()
+            && !self.cfg.migrations.command.trim().is_empty()
+        {
             plan.notes.push(format!(
                 "{} migration(s) will run when you switch to {git_branch}",
                 migrations::pending(target, &applied).len()
@@ -1625,6 +1649,146 @@ mod tests {
             plan.render(true)
         );
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
+    /// Migrations are optional. With none configured, a switch only repoints
+    /// the app, and a new branch still gets its own copy.
+    #[test]
+    fn without_migrations_a_switch_only_repoints() {
+        let (_d, repo) = repo();
+        git(&repo, &["checkout", "-q", "-b", "a"]);
+        commit_file(&repo, "src/app.txt", "1");
+        git(&repo, &["checkout", "-q", "-b", "b"]);
+        let mut c = cfg();
+        c.migrations.dirs = vec![];
+        c.migrations.command = String::new();
+        c.migrations.seed = None;
+        c.validate().unwrap();
+
+        let w = world(
+            vec![
+                branch(1, "a", "a_db", &[], 1),
+                branch(2, "b", "b_db", &[], 2),
+            ],
+            "a_db",
+        );
+        let plan = Planner::new(&c, &repo, &w).switch("b").unwrap();
+        assert_eq!(
+            kinds(&plan),
+            ["env", "start", "touch"],
+            "{}",
+            plan.render(true)
+        );
+        assert!(
+            plan.warnings.is_empty() && plan.notes.is_empty(),
+            "{}",
+            plan.render(true)
+        );
+
+        // A branch with no database yet is copied from the one in use.
+        git(&repo, &["checkout", "-q", "-b", "c"]);
+        let plan = Planner::new(&c, &repo, &w).switch("c").unwrap();
+        let k = kinds(&plan);
+        assert!(
+            k.contains(&"clone") && !k.contains(&"migrate"),
+            "{}",
+            plan.render(true)
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("no migrations.dirs is set") && n.contains("c_db is copied")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    /// Seeding needs a schema: with no command nothing created one, so the
+    /// seed is skipped with a note.
+    #[test]
+    fn a_seed_without_a_command_is_not_run_on_an_empty_database() {
+        let (_d, repo) = repo();
+        git(&repo, &["checkout", "-q", "-b", "a"]);
+        commit_file(&repo, "migrations/001.sql", "1");
+        git(&repo, &["checkout", "-q", "-b", "c"]);
+        let mut c = cfg();
+        c.migrations.command = String::new();
+        c.migrations.seed = Some("make seed".to_string());
+
+        let w = world(vec![branch(1, "a", "a_db", &["999.sql"], 1)], "a_db");
+        let plan = Planner::new(&c, &repo, &w).switch("c").unwrap();
+        let k = kinds(&plan);
+        assert!(!k.contains(&"seed"), "{}", plan.render(true));
+        assert!(
+            plan.notes.iter().any(|n| n.contains("not seeded")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    /// Migration folders without a command: sidetrack says what's pending,
+    /// runs nothing and records nothing as applied.
+    #[test]
+    fn without_a_command_pending_migrations_are_only_reported() {
+        let (_d, repo) = repo();
+        git(&repo, &["checkout", "-q", "-b", "a"]);
+        commit_file(&repo, "migrations/001.sql", "1");
+        git(&repo, &["checkout", "-q", "-b", "b"]);
+        commit_file(&repo, "migrations/002.sql", "2");
+        let mut c = cfg();
+        c.migrations.command = String::new();
+
+        let w = world(
+            vec![
+                branch(1, "a", "a_db", &["001.sql"], 1),
+                branch(2, "b", "b_db", &["001.sql"], 2),
+            ],
+            "a_db",
+        );
+        let plan = Planner::new(&c, &repo, &w).switch("b").unwrap();
+        assert_eq!(
+            kinds(&plan),
+            ["env", "start", "touch"],
+            "{}",
+            plan.render(true)
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("1 migration(s) may not be applied to b_db")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    /// Same, when the branch is already on its database: nothing ever records
+    /// these migrations as applied, so the plan must stay "nothing to do".
+    /// Otherwise the hook would ask on every checkout and the app would show
+    /// a plan that never goes away.
+    #[test]
+    fn without_a_command_a_branch_on_its_database_stays_in_sync() {
+        let (_d, repo) = repo();
+        git(&repo, &["checkout", "-q", "-b", "a"]);
+        commit_file(&repo, "migrations/001.sql", "1");
+        commit_file(&repo, "migrations/002.sql", "2");
+        let mut c = cfg();
+        c.migrations.command = String::new();
+
+        let w = world(vec![branch(1, "a", "a_db", &["001.sql"], 1)], "a_db");
+        let plan = Planner::new(&c, &repo, &w).switch("a").unwrap();
+        assert_eq!(kinds(&plan), ["touch"], "{}", plan.render(true));
+        assert!(plan.is_noop());
+        assert_eq!(plan.summary, "a is already on a_db");
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        assert!(
+            plan.notes.iter().any(|n| n.contains("may not be applied")),
+            "{:?}",
+            plan.notes
+        );
+        // With a command, the same state is a plan that runs it.
+        let plan = Planner::new(&cfg(), &repo, &w).switch("a").unwrap();
+        assert_eq!(kinds(&plan), ["migrate", "record", "touch"]);
+        assert!(!plan.is_noop());
     }
 
     #[test]
