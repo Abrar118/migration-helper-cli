@@ -45,8 +45,8 @@ ws.addEventListener("message", (m) => { const d = JSON.parse(m.data); if (d.id &
 const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 const js = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }))?.result?.value;
 const shot = async (name) => { const r = await send("Page.captureScreenshot", { format: "png" }); writeFileSync(join(out, name), Buffer.from(r.data, "base64")); };
-// Matches a button by its text, ignoring a trailing count ("Databases 6").
-const click = (text, scope = "") => js(`(()=>{const b=[...document.querySelectorAll('${scope} button')].find(b=>b.textContent.trim().replace(/\\d+$/,"")===${JSON.stringify(text)});if(b){b.click();return true}return false})()`);
+// Matches a button by its accessible name or its text, ignoring a trailing count ("Databases 6").
+const click = (text, scope = "") => js(`(()=>{const b=[...document.querySelectorAll('${scope} button')].find(b=>b.getAttribute('aria-label')===${JSON.stringify(text)}||b.textContent.trim().replace(/\\d+$/,"")===${JSON.stringify(text)});if(b){b.click();return true}return false})()`);
 const settle = async () => { for (let i = 0; i < 40; i++) { if (!(await js(`!!document.querySelector('.loading') || [...document.querySelectorAll('button')].some(b=>/Reading…/.test(b.textContent))`))) return; await sleep(250); } };
 
 await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -65,7 +65,7 @@ if (look === "proof") {
   await click("Settings"); await sleep(500);
   await shot("settings.png");
 } else {
-  const projects = await js(`[...document.querySelectorAll('.side-nav > ul > li > .side-item .side-name')].map(e=>e.textContent)`);
+  const projects = await js(`[...document.querySelectorAll('.side-nav > ul > li > .side-item .side-label')].map(e=>e.textContent)`);
   for (const p of mode === "demo" ? projects.slice(0, 1) : projects) {
     await click(p, ".side-nav"); await sleep(800); await settle();
     await shot(`${p}-overview.png`);
