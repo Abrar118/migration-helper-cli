@@ -603,6 +603,12 @@ impl<'a> Planner<'a> {
         let applied = match &base {
             Some(base) => {
                 plan.notes.push(base.why.clone());
+                if from.is_none() && self.cfg.migrations.dirs.is_empty() {
+                    plan.notes.push(format!(
+                        "no migrations.dirs is set, so sidetrack can't check which migrations {} has; {name} is copied from it as is. Set migrations.dirs to have sidetrack pick a compatible base",
+                        base.db_name
+                    ));
+                }
                 if base.db_name == active {
                     pause = self.push_pause(plan, &base.db_name, &running);
                 } else if self.world.elsewhere.contains_key(&base.db_name) {
@@ -666,9 +672,15 @@ impl<'a> Planner<'a> {
             }
             if base.is_none() {
                 if let Some(seed) = &self.cfg.migrations.seed {
-                    plan.push(Step::RunSeed {
-                        command: seed.clone(),
-                    });
+                    if self.cfg.migrations.command.trim().is_empty() {
+                        plan.notes.push(format!(
+                            "migrations.seed is set but no migrations.command, so {name} is left empty and not seeded; seed it after your app has migrated it"
+                        ));
+                    } else {
+                        plan.push(Step::RunSeed {
+                            command: seed.clone(),
+                        });
+                    }
                 }
             }
             plan.push(Step::TouchBranch {
@@ -1681,6 +1693,36 @@ mod tests {
             k.contains(&"clone") && !k.contains(&"migrate"),
             "{}",
             plan.render(true)
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("no migrations.dirs is set") && n.contains("c_db is copied")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    /// Seeding needs a schema: with no command nothing created one, so the
+    /// seed is skipped with a note.
+    #[test]
+    fn a_seed_without_a_command_is_not_run_on_an_empty_database() {
+        let (_d, repo) = repo();
+        git(&repo, &["checkout", "-q", "-b", "a"]);
+        commit_file(&repo, "migrations/001.sql", "1");
+        git(&repo, &["checkout", "-q", "-b", "c"]);
+        let mut c = cfg();
+        c.migrations.command = String::new();
+        c.migrations.seed = Some("make seed".to_string());
+
+        let w = world(vec![branch(1, "a", "a_db", &["999.sql"], 1)], "a_db");
+        let plan = Planner::new(&c, &repo, &w).switch("c").unwrap();
+        let k = kinds(&plan);
+        assert!(!k.contains(&"seed"), "{}", plan.render(true));
+        assert!(
+            plan.notes.iter().any(|n| n.contains("not seeded")),
+            "{:?}",
+            plan.notes
         );
     }
 

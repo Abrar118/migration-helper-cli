@@ -502,10 +502,24 @@ fn ask_setting(choices: &mut Choices, missing: &Unresolved, found: &Detection) -
         (_, true) => "Value",
         (_, false) => "A number, or another value",
     };
-    let answer = ui::ask_line(&format!("{hint} (Enter to skip):"))?;
-    if answer.is_empty() {
-        return Ok(());
+    loop {
+        let answer = ui::ask_line(&format!("{hint} (Enter to skip):"))?;
+        if answer.is_empty() {
+            return Ok(());
+        }
+        match apply_answer(choices, missing, &options, &answer) {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("{e:#}"),
+        }
     }
+}
+
+fn apply_answer(
+    choices: &mut Choices,
+    missing: &Unresolved,
+    options: &[(String, Vec<(&str, String)>)],
+    answer: &str,
+) -> Result<()> {
     if let Some((_, settings)) = answer
         .parse::<usize>()
         .ok()
@@ -523,7 +537,7 @@ fn ask_setting(choices: &mut Choices, missing: &Unresolved, found: &Detection) -
         choices.set("routing.file", file)?;
         choices.set("routing.variable", variable)?;
     } else {
-        choices.set(&missing.key, &answer)?;
+        choices.set(&missing.key, answer)?;
     }
     Ok(())
 }
